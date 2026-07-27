@@ -64,7 +64,29 @@ Python 3.14.5, Jabra EVOLVE 20 SE headset.
   spurious reopen storm.
 - Full CLI run with a real Ctrl+C: clean stop, manifest closed, exit code 0.
 
-**Not yet verified: a real Teams call.** That is the v0.1 gate.
+**Not yet verified: a real Teams call.** That is the v0.1 gate — still open.
+
+### Gate status as of 2026-07-27
+
+Two exploratory runs on the laptop's built-in devices (`Speakers (Realtek(R)
+Audio) [Loopback]` + `Microphone Array (Intel Smart Sound)`), confirmed by the
+user to be poking rather than a real call:
+
+- **mic capture proven on real speech** — RMS 232/170/394 across chunks, peaks
+  near 5900.
+- **loopback proven mechanically on Realtek** — one chunk at RMS 267, peak
+  6954. Everything else was exactly zero, consistent with nothing playing.
+- Silence padding, chunking, 16 kHz mono conversion, keep-awake, clean Ctrl+C
+  stop and manifest integrity all behaved correctly.
+- One session was terminated without Ctrl+C (`status: recording`,
+  `stopped: null`). All chunks survived and the manifest stayed recoverable,
+  which is the crash-safety design working — but nothing picks that session up
+  automatically yet. Orphan recovery is v0.4 (§8).
+
+**Still outstanding:** a call where the far side actually talks, to prove their
+audio reaches the `sys` stream. Check `python -m scribe devices` matches the
+device the call is actually heard through *including Teams' own output
+setting*, then verify with `check_session.py`.
 
 ---
 
