@@ -54,6 +54,14 @@ Python 3.14.5, Jabra EVOLVE 20 SE headset.
 - Late-start test (recording begun with speakers idle, audio started at t=6 s):
   sys stream waited for the device, opened, padded 3.5 s of silence, then
   captured at full level. No stuck threads, no stray temp files.
+- **Mid-stream silence test** (tone playing, stopped at t=6 s, recording
+  continued to t=18 s) — this is the common case on a real call, when nobody on
+  the far end is talking. sys chunks kept advancing at the 4 s cadence through
+  the silence (RMS 0 = pure padding), `padded_seconds` = 11.5 s ≈ the actual
+  silent duration, and **`gaps` stayed empty**: an idle loopback stream still
+  reports `is_active()`, so silence is correctly distinguished from device
+  loss. Had this gone the other way, every quiet stretch would have triggered a
+  spurious reopen storm.
 - Full CLI run with a real Ctrl+C: clean stop, manifest closed, exit code 0.
 
 **Not yet verified: a real Teams call.** That is the v0.1 gate.
@@ -107,7 +115,18 @@ crash or a silent failure:
    inside a chunk stays linear in elapsed time — which is exactly what the v0.2
    merger needs to place transcript segments. Padding is driven by *observed*
    starvation, never by comparing a device clock to the wall clock.
-6. **`os.replace` on Windows fails two different ways.** `WinError 5` when
+6. **Chunk index is not comparable across streams.** `sys_0003.wav` and
+   `mic_0003.wav` do not cover the same wall-clock window — the sys stream may
+   have started seconds later while waiting for an idle device, and either
+   stream can drift. The v0.2 merger must join on the manifest's per-chunk
+   `start` times, never by zipping the two sequences by index.
+7. **A dropped buffer silently shortens the timeline.** If the consumer ever
+   falls behind, `_callback` drops the incoming buffer to keep memory bounded,
+   and nothing pads for it — so chunk byte position stops mapping linearly onto
+   elapsed time, exactly as an unpadded silence would. `dropped_buffers` is
+   reported per stream at the end of a session and has been zero in every test
+   so far. v0.2 should not trust chunk offsets when it is non-zero.
+8. **`os.replace` on Windows fails two different ways.** `WinError 5` when
    antivirus or the Search Indexer momentarily holds a handle (retried), and
    `WinError 2` when both capture threads used the same temp filename (unique
    names + a save lock). A manifest write must never take down a recording.
