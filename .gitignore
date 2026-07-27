@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+
+# Meeting Scribe never writes audio into the repo, but guard anyway --
+# raw audio is client-confidential (spec §12) and must never be committed.
+raw/
+*.wav
+*.log
+
+# Local overrides. config.yaml itself IS committed (it holds no secrets --
+# see NFR-2), but a personal copy with real vault paths should not be.
+config.local.yaml
+.env

@@ -1,0 +1,137 @@
+# Meeting Scribe — progress
+
+Milestone status against `meeting-scribe-spec.md` §9.
+
+| Milestone | Status |
+|-----------|--------|
+| v0.1 — CLI proof of capture | **Code complete; awaiting live Teams-call test** |
+| v0.2 — Pipeline (chunker → transcribe → merge → Markdown) | Not started |
+| v0.3 — Summaries + note template | Not started |
+| v0.4 — Tray app | Not started |
+| v1.0 — Hardening + packaging | Not started |
+
+---
+
+## v0.1 — what exists
+
+```
+config.yaml            all tunables (§6); no secrets, ever (NFR-2)
+src/scribe/
+  __main__.py          CLI: `record`, `devices`, `process` (stub)
+  config.py            load + validate config.yaml
+  logging_setup.py     console + rotating file log
+  paths.py             %LOCALAPPDATA%\MeetingScribe layout
+  devices.py           WASAPI loopback + default mic discovery
+  audio_util.py        downmix, resample, silence padding (pure, tested)
+  capture.py           per-stream recorder threads
+  recorder.py          session orchestration, disk guard, keep-awake
+  session.py           session.json manifest (atomic, thread-safe)
+tests/                 34 tests: audio_util, session, config
+```
+
+Run it:
+
+```bash
+python -m scribe devices
+```
+
+```bash
+python -m scribe record --title "Some meeting"
+```
+
+Ctrl+C to stop. Output lands in `%LOCALAPPDATA%\MeetingScribe\raw\<session_id>\`.
+
+---
+
+## Verified on this machine
+
+Python 3.14.5, Jabra EVOLVE 20 SE headset.
+
+- `pyaudiowpatch` 0.2.12.8 has a `cp314` wheel — no downgrade needed.
+- Loopback + mic both enumerate and open.
+- 12 s capture with a 440 Hz tone playing: 3 sys chunks + 3 mic chunks, all
+  16 kHz mono, sys RMS ≈ 15000 (tone present), correct cadence.
+- Late-start test (recording begun with speakers idle, audio started at t=6 s):
+  sys stream waited for the device, opened, padded 3.5 s of silence, then
+  captured at full level. No stuck threads, no stray temp files.
+- Full CLI run with a real Ctrl+C: clean stop, manifest closed, exit code 0.
+
+**Not yet verified: a real Teams call.** That is the v0.1 gate.
+
+---
+
+## Deviations from the spec (all deliberate)
+
+1. **`config.yaml` had a duplicate `capture:` key (§6).** In YAML the second
+   mapping wins, so `chunk_seconds` and `sample_rate_out` would have been
+   silently dropped. Merged into a single block. Pinned by a test.
+2. **Downsampling happens at capture time.** §5.1 says "resample on the chunker
+   step"; §5.1a says "downsample at capture time, not afterwards". §5.1a wins —
+   it is what makes 8-hour recordings affordable on disk, and CLAUDE.md ground
+   rule 5 makes the long-duration constraints mandatory.
+3. **The manifest records per-chunk wall-clock start times and measured
+   durations**, not just chunk counts (§5.2). The merger (§5.5) sorts by start
+   time, and the two streams run off independent device clocks that drift over
+   a long call; deriving offsets as `index × 60 s` would bake that drift in
+   irrecoverably. Also added a `recording` status, which §8's orphan recovery
+   needs in order to detect an in-progress session.
+4. **New dependency: `audioop-lts`.** `audioop` was removed from the stdlib in
+   Python 3.13 (PEP 594). The shim restores it, and `pydub` — already an
+   approved dependency — cannot import without it on 3.13+. Constrained to
+   `python_version >= "3.13"`.
+
+---
+
+## Things the hardware taught us
+
+These were not in the spec and are worth remembering, because each one cost a
+crash or a silent failure:
+
+1. **A WASAPI loopback `stream.read()` blocks forever while the output device
+   is idle.** Measured: zero reads in five seconds with nothing playing. The
+   capture engine therefore uses PortAudio **callback mode**, with the consumer
+   draining a bounded queue on a timeout. A blocking reader wedges on every
+   quiet stretch and cannot honour Ctrl+C.
+2. **PortAudio's init/terminate are not thread-safe.** One `PyAudio()` per
+   capture thread segfaults the interpreter. There is now a single shared,
+   lock-guarded `AudioContext`, created and destroyed on the main thread.
+3. **Terminating PortAudio while a thread is still inside it segfaults.** The
+   orchestrator checks `is_alive()` after joining and deliberately leaks the
+   context rather than crash on the way out.
+4. **A loopback stream cannot even be opened while the endpoint is fully
+   idle** — Windows returns `-9999 Unanticipated host error`. That is the
+   normal state when you press Start before the call begins, so stream opening
+   retries indefinitely and logs "waiting for audio".
+5. **An idle loopback delivers no callbacks at all, not silence.** Chunks are
+   padded with digital silence after 0.5 s of starvation, so byte position
+   inside a chunk stays linear in elapsed time — which is exactly what the v0.2
+   merger needs to place transcript segments. Padding is driven by *observed*
+   starvation, never by comparing a device clock to the wall clock.
+6. **`os.replace` on Windows fails two different ways.** `WinError 5` when
+   antivirus or the Search Indexer momentarily holds a handle (retried), and
+   `WinError 2` when both capture threads used the same temp filename (unique
+   names + a save lock). A manifest write must never take down a recording.
+
+---
+
+## Open decisions
+
+Carried from spec §11, none of which block v0.1:
+
+1. **Entra ID or API key?** (§11.2) Needed before v0.2 transcription.
+2. **Obsidian vault path.** (§11.4) `output.folder` is still a placeholder.
+3. **`api_version`.** Currently `2024-06-01` as a placeholder; pin it to what
+   the Azure resource actually serves before v0.2.
+4. **Split notes once transcripts get long?** (§11.4) Decide during v0.3.
+5. **`keep_audio` default.** Shipped as `false` per §11.3 recommendation.
+
+Deferred by design:
+
+- **Device-change resilience (NFR-4)** is scaffolded — stream-inactive
+  detection, reopen with backoff, gap markers in the manifest — but the
+  reopen reuses the existing PortAudio instance, so it will *not* pick up a
+  newly-default device after a headset swap. PortAudio caches the device list
+  at init, so that needs a controlled re-init. §9 puts this in v1.0 hardening.
+- **The 8-hour acceptance test (§8)** cannot run until the pipeline exists.
+  Capture-side prerequisites are in place: flat memory, bounded queue, disk
+  guard, keep-awake, per-chunk manifest flush.

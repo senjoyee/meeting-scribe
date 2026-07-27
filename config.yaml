@@ -1,0 +1,42 @@
+# Meeting Scribe configuration.
+#
+# Secrets NEVER live here (spec NFR-2). The Azure key comes from the
+# environment variable AZURE_OPENAI_API_KEY, or from Entra ID.
+#
+# NOTE (deviation from spec §6): the spec's example listed `capture:` twice,
+# which in YAML means the second block silently overwrites the first and
+# `chunk_seconds` / `sample_rate_out` would vanish. The two blocks are merged
+# here into one. See PROGRESS.md.
+
+azure_openai:
+  endpoint: "https://<resource>.openai.azure.com"
+  api_version: "2024-06-01"            # TODO: pin to the version you deploy against
+  audio_deployment: "whisper"
+  chat_deployment: "gpt-4o"
+  auth: "api_key"                      # api_key | entra_id
+
+capture:
+  chunk_seconds: 60
+  sample_rate_out: 16000               # 16 kHz mono: all the transcription model needs
+  keep_awake: true                     # prevent system sleep while recording
+  min_free_disk_gb_warn: 5
+  min_free_disk_gb_stop: 1
+
+pipeline:
+  segment_max_minutes: 10
+  segment_max_mb: 20
+  parallel_uploads: 4
+  language: "en"
+  vocabulary_hint: "SAP, Avantra, BTP, HANA, Basis, LangGraph, Zscaler"
+  summary_context_budget_tokens: 60000 # above this, hierarchical map-reduce kicks in
+  map_block_minutes: 30
+
+output:
+  folder: "C:/Users/<user>/Obsidian/Vault/Meetings"
+  include_transcript: false            # summary-first; transcript is an optional appendix
+  keep_audio: false
+  archive_folder: ""                   # used if keep_audio: true
+
+ui:
+  hotkey: "ctrl+alt+r"
+  toast_on_complete: true
