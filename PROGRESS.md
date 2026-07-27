@@ -78,10 +78,15 @@ user to be poking rather than a real call:
   6954. Everything else was exactly zero, consistent with nothing playing.
 - Silence padding, chunking, 16 kHz mono conversion, keep-awake, clean Ctrl+C
   stop and manifest integrity all behaved correctly.
-- One session was terminated without Ctrl+C (`status: recording`,
-  `stopped: null`). All chunks survived and the manifest stayed recoverable,
-  which is the crash-safety design working — but nothing picks that session up
-  automatically yet. Orphan recovery is v0.4 (§8).
+- One session showed `status: recording` / `stopped: null`. This was **not** a
+  crash: the recorder was simply still running, unnoticed, and kept capturing
+  for a further ~8 minutes. The manifest was telling the truth.
+
+  Worth carrying into v0.4: there is currently nothing that makes an active
+  recording *visible*. The tray icon (FR-8) covers this once it exists, but
+  until then a session left running is silent and invisible, and it holds the
+  microphone open. A `scribe status` command that reports any live session
+  would be a cheap stopgap.
 
 **Still outstanding:** a call where the far side actually talks, to prove their
 audio reaches the `sys` stream. Check `python -m scribe devices` matches the
