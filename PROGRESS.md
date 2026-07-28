@@ -6,7 +6,7 @@ Milestone status against `meeting-scribe-spec.md` §9.
 |-----------|--------|
 | v0.1 — CLI proof of capture | **Done — verified on a real Teams call** |
 | v0.2 — Pipeline (chunker → transcribe → merge → Markdown) | **Done — run end to end against the real call** |
-| v0.3 — Summaries + note template | Not started |
+| v0.3 — Summaries + note template | **Done — note written into the vault** |
 | v0.4 — Tray app | Not started |
 | v1.0 — Hardening + packaging | Not started |
 
@@ -152,6 +152,58 @@ Basis ×3).
 no segment was lost. It cost roughly a minute of wall clock. If that becomes
 annoying, drop `parallel_uploads` to 2 — throughput is quota-bound here, not
 concurrency-bound.
+
+---
+
+## v0.3 — what exists
+
+```
+summariser.py    single-call + hierarchical map-reduce (§5.6)
+note_writer.py   §7 template, filename sanitisation, atomic vault write (§5.7)
+```
+
+`scribe process` now goes all the way to a note in the vault:
+
+```
+chunk -> transcribe -> merge -> summarise -> note -> audio retention
+```
+
+Vault: `C:\GenAI\meeting-notes\Meetings` (verified as a real Obsidian vault,
+writable, outside the git repo).
+
+### Verified on the real call — 2026-07-28
+
+**Single-call path.** 5,978 transcript tokens against a 60,000 budget, so one
+call. 8,833 tokens total. Produced all five §7 sections: 37 key points, 7
+decisions, 21 action items as `- [ ]` checkboxes, 9 open questions.
+Dataview-friendly frontmatter intact. No transcript appendix
+(`include_transcript: false`).
+
+**Resume worked.** The run reported `9/9 segment(s) already transcribed` and
+re-uploaded nothing, going straight from cache to summarisation.
+
+**Map-reduce path forced and verified live** by dropping the budget to 1,000
+tokens and blocks to 10 minutes: 4 blocks split on time ranges
+(09:40-09:50, 09:50-10:00, 10:00-10:10, 10:10-10:12), each summarised and
+cached to `summaries/block_NNN.md`, then reduced into a complete note with all
+five sections and 24 action items. Ground rule 6 satisfied by demonstration,
+not just by unit tests with a stubbed client.
+
+**Map-reduce costs roughly double.** The same content came to 8,833 tokens
+via one call versus 16,901 via 4 blocks plus a reduce. That is the price of
+not stuffing the context window, and it is why
+`summary_context_budget_tokens` matters: set it too low and every meeting pays
+the hierarchical premium for no quality gain.
+
+### `keep_audio` is currently `true`
+
+Spec §11.3 recommends `false` as the shipped default, and that is the right end
+state given §12. It is `true` for now so a processing bug cannot destroy the
+only copy of a real recording. **This is a decision to revisit**: raw audio is
+client-confidential and currently accumulating in
+`%LOCALAPPDATA%\MeetingScribe\raw`.
+
+---
 
 ### Why the audio deployment stays on `whisper`
 

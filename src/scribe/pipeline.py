@@ -13,13 +13,16 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 from datetime import datetime
 from pathlib import Path
 
 from .chunker import Segment, build_segments
 from .config import Config
 from .merger import merge, to_transcript_lines, utterances_from_results
+from .note_writer import build_note, note_filename, write_note
 from .session import MANIFEST_NAME, load_manifest
+from .summariser import summarise
 from .transcriber import (
     AzureConfig,
     cache_path,
@@ -90,15 +93,76 @@ def process_session(session_dir: Path, cfg: Config) -> Path:
     if not utterances:
         raise PipelineError("Transcription produced no usable text.")
 
-    # -- 4. write -------------------------------------------------------
-    out_path = write_transcript(session_dir, manifest, utterances, billable)
-    _set_status(session_dir, manifest, "transcribed")
+    # -- 4. transcript (kept beside the audio for debugging) -------------
+    transcript_path = write_transcript(session_dir, manifest, utterances, billable)
+    log.info("Transcript written: %s", transcript_path)
 
     done = sum(1 for s in all_segments if cache_path(s).exists())
-    log.info("Transcript written: %s", out_path)
     log.info("%d/%d segment(s) transcribed, %.1f billable minute(s)",
              done, len([s for s in all_segments if not s.is_silent]), billable)
-    return out_path
+
+    # -- 5. summarise ---------------------------------------------------
+    _set_status(session_dir, manifest, "summarising")
+    summary = summarise(utterances, cfg, session_dir)
+    if summary.blocks:
+        log.info("Summarised via map-reduce over %d block(s)", summary.blocks)
+
+    # -- 6. write the note into the vault --------------------------------
+    out = cfg.output or {}
+    folder = out.get("folder")
+    if not folder or "<" in str(folder):
+        raise PipelineError(
+            f"output.folder is not set in config.yaml (found {folder!r})."
+        )
+
+    started = datetime.fromisoformat(manifest["started"])
+    stopped = (
+        datetime.fromisoformat(manifest["stopped"]) if manifest.get("stopped") else None
+    )
+    note = build_note(
+        title=manifest.get("title"),
+        start=started,
+        end=stopped,
+        summary_markdown=summary.markdown,
+        utterances=utterances,
+        include_transcript=bool(out.get("include_transcript", False)),
+    )
+    note_path = write_note(
+        Path(folder), note_filename(started, manifest.get("title")), note
+    )
+
+    _set_status(session_dir, manifest, "done")
+    log.info("Note written: %s", note_path)
+
+    # -- 7. raw audio retention (FR-10) ----------------------------------
+    # Only ever reached after the note exists: the spec is explicit that audio
+    # survives until transcription has succeeded.
+    _handle_audio_retention(session_dir, out)
+
+    return note_path
+
+
+def _handle_audio_retention(session_dir: Path, out: dict) -> None:
+    """Delete or archive raw audio per config (FR-10)."""
+    if out.get("keep_audio", False):
+        archive = str(out.get("archive_folder") or "").strip()
+        if not archive:
+            log.info("keep_audio is true; leaving raw audio in %s", session_dir)
+            return
+        target = Path(archive) / session_dir.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(session_dir), str(target))
+        log.info("Raw audio archived to %s", target)
+        return
+
+    removed = 0
+    for wav in list(session_dir.glob("*.wav")) + list(
+        (session_dir / "segments").glob("*.wav")
+    ):
+        wav.unlink(missing_ok=True)
+        removed += 1
+    log.info("keep_audio is false; deleted %d audio file(s). Transcript, "
+             "summaries and session.json are kept.", removed)
 
 
 def write_transcript(

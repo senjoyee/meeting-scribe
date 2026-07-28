@@ -39,9 +39,13 @@ pipeline:
   map_block_minutes: 30
 
 output:
-  folder: "C:/Users/<user>/Obsidian/Vault/Meetings"
+  folder: "C:/GenAI/meeting-notes/Meetings"
   include_transcript: false            # summary-first; transcript is an optional appendix
-  keep_audio: false
+  # Spec §11.3 recommends `false` as the shipped default, and that is the right
+  # end state given client confidentiality (§12). Left `true` while the tool is
+  # still being validated, so a processing bug cannot destroy the only copy of
+  # a real recording. Flip to false once you trust the pipeline.
+  keep_audio: true
   archive_folder: ""                   # used if keep_audio: true
 
 ui:

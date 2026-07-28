@@ -1,0 +1,118 @@
+"""Write the meeting note into the vault (spec §5.7, §7).
+
+Summary-first: the note's primary content is the summary, decisions, action
+items and open questions. The full transcript is an optional appendix,
+controlled by `output.include_transcript` (default false).
+
+Notes are written atomically — temp file then rename — so Obsidian never sees
+a half-written file appear in the vault and index it.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+from datetime import datetime
+from pathlib import Path
+
+from .merger import Utterance, to_transcript_lines
+from .summariser import SECTIONS, extract_sections
+
+log = logging.getLogger(__name__)
+
+# Characters Windows forbids in filenames, plus a few that make paths awkward.
+_ILLEGAL = r'<>:"/\\|?*'
+_MAX_TITLE_CHARS = 80
+
+
+def sanitise_title(title: str | None) -> str:
+    """Make a title safe for a filename, falling back to 'Meeting' (§5.7)."""
+    if not title:
+        return "Meeting"
+    cleaned = "".join(" " if c in _ILLEGAL else c for c in title)
+    # Collapse whitespace and strip characters that upset Windows at the end.
+    cleaned = re.sub(r"\s+", " ", cleaned).strip().rstrip(". ")
+    cleaned = "".join(c for c in cleaned if c.isprintable())
+    if len(cleaned) > _MAX_TITLE_CHARS:
+        cleaned = cleaned[:_MAX_TITLE_CHARS].rstrip()
+    return cleaned or "Meeting"
+
+
+def note_filename(start: datetime, title: str | None) -> str:
+    """`YYYY-MM-DD HHmm <title>.md` per §5.7."""
+    return f"{start.strftime('%Y-%m-%d %H%M')} {sanitise_title(title)}.md"
+
+
+def build_note(
+    title: str | None,
+    start: datetime,
+    end: datetime | None,
+    summary_markdown: str,
+    utterances: list[Utterance],
+    include_transcript: bool,
+) -> str:
+    """Render the §7 template."""
+    duration_min = (
+        (end - start).total_seconds() / 60 if end else 0.0
+    )
+    display_title = sanitise_title(title)
+
+    lines = [
+        "---",
+        "type: meeting",
+        f"date: {start.date().isoformat()}",
+        f"start: {start.strftime('%H:%M')}",
+        f"end: {end.strftime('%H:%M') if end else ''}",
+        f"duration_min: {duration_min:.0f}",
+        "source: meeting-scribe",
+        "tags: [meeting]",
+        "---",
+        "",
+        f"# {display_title}",
+        "",
+    ]
+
+    sections = extract_sections(summary_markdown)
+    if "" in sections:
+        # The model did not use the expected headings. Insert its output
+        # verbatim rather than dropping content on the floor (§5.6 says the
+        # summary goes into the note verbatim).
+        log.warning("Summary sections could not be parsed; inserting verbatim")
+        lines.append(sections[""])
+        lines.append("")
+    else:
+        for name in SECTIONS:
+            body = sections.get(name, "").strip()
+            lines.append(f"## {name}")
+            lines.append("")
+            lines.append(body if body else "_None recorded_")
+            lines.append("")
+
+    if include_transcript and utterances:
+        lines += ["---", "", "## Transcript", ""]
+        lines += to_transcript_lines(utterances)
+        lines.append("")
+
+    return "\n".join(lines)
+
+
+def write_note(folder: Path, filename: str, content: str) -> Path:
+    """Write atomically into the vault, never overwriting an existing note."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+
+    path = folder / filename
+    # Re-processing a session should not silently clobber an edited note.
+    if path.exists():
+        stem, suffix = path.stem, path.suffix
+        n = 2
+        while (folder / f"{stem} ({n}){suffix}").exists():
+            n += 1
+        path = folder / f"{stem} ({n}){suffix}"
+        log.info("A note of that name exists; writing %s", path.name)
+
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(content, encoding="utf-8")
+    os.replace(tmp, path)
+    return path

@@ -33,7 +33,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("devices", help="show the loopback and microphone that would be used")
 
     proc = sub.add_parser(
-        "process", help="transcribe a recorded session into a Markdown transcript"
+        "process",
+        help="transcribe and summarise a session into a note in your vault",
     )
     proc.add_argument(
         "folder", nargs="?",
@@ -93,6 +94,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "process":
         from .paths import raw_dir
         from .pipeline import PipelineError, find_latest_session, process_session
+        from .summariser import SummaryError
         from .transcriber import TranscriptionError
 
         folder = Path(args.folder) if args.folder else find_latest_session(raw_dir())
@@ -104,11 +106,11 @@ def main(argv: list[str] | None = None) -> int:
 
         try:
             out = process_session(folder, cfg)
-        except (PipelineError, TranscriptionError) as exc:
+        except (PipelineError, TranscriptionError, SummaryError) as exc:
             log.error("%s", exc)
             log.error("Raw audio is retained. Fix the problem and re-run to resume.")
             return 1
-        print(f"\nTranscript:\n  {out}")
+        print(f"\nNote:\n  {out}")
         return 0
 
     return 2
