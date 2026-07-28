@@ -88,6 +88,13 @@ class TrayApp:
         self.cfg = cfg
         self.state = State.IDLE
         self.recording: RecordingSession | None = None
+        # Recording and processing are INDEPENDENT. Back-to-back meetings are
+        # normal, and processing a long call takes minutes -- blocking a new
+        # recording until the previous one finished would lose the start of the
+        # next meeting. They touch different session folders and different
+        # resources, so there is no reason to serialise them.
+        self._jobs = 0
+        self._error = False
         self._lock = threading.Lock()
         self._icon = pystray.Icon(
             "meeting-scribe", make_icon(State.IDLE), _TOOLTIPS[State.IDLE],
@@ -97,10 +104,28 @@ class TrayApp:
 
     # -- state -----------------------------------------------------------
 
-    def _set_state(self, state: State) -> None:
+    def _derive_state(self) -> State:
+        """Recording outranks processing: it is the state you must not miss."""
+        if self._is_recording():
+            return State.RECORDING
+        if self._jobs > 0:
+            return State.PROCESSING
+        if self._error:
+            return State.ERROR
+        return State.IDLE
+
+    def _refresh(self) -> None:
+        state = self._derive_state()
         self.state = state
+        title = _TOOLTIPS[state]
+        # Surface background processing even while the icon shows RECORDING,
+        # so a job in flight is never invisible.
+        if state is State.RECORDING and self._jobs:
+            title += f" ({self._jobs} processing)"
+        elif state is State.PROCESSING and self._jobs > 1:
+            title = f"{APP_NAME} - processing {self._jobs} recordings..."
         self._icon.icon = make_icon(state)
-        self._icon.title = _TOOLTIPS[state]
+        self._icon.title = title
         self._icon.update_menu()
 
     def _notify(self, message: str, title: str = APP_NAME) -> None:
@@ -118,14 +143,9 @@ class TrayApp:
                 lambda _: "Stop recording" if self._is_recording() else "Start recording",
                 self._on_toggle,
                 default=True,
-                enabled=lambda _: self.state is not State.PROCESSING,
             ),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem(
-                "Process last recording",
-                self._on_process_last,
-                enabled=lambda _: self.state is State.IDLE,
-            ),
+            pystray.MenuItem("Process last recording", self._on_process_last),
             pystray.MenuItem("Open notes folder", self._on_open_notes),
             pystray.MenuItem("Open recordings folder", self._on_open_raw),
             pystray.MenuItem("Open log", self._on_open_log),
@@ -141,10 +161,8 @@ class TrayApp:
     def _on_toggle(self, *_args) -> None:
         # Called from pystray's thread and from the hotkey thread, so guard it.
         # Double-start is idempotent (§8): a second trigger is ignored.
+        # Deliberately NOT blocked while processing -- see __init__.
         with self._lock:
-            if self.state is State.PROCESSING:
-                self._notify("Still processing the last recording.")
-                return
             if self._is_recording():
                 threading.Thread(target=self._stop_and_process, daemon=True).start()
             else:
@@ -156,16 +174,20 @@ class TrayApp:
             folder = self.recording.start()
         except RecordingAborted as exc:
             log.error("%s", exc)
-            self._set_state(State.ERROR)
+            self._error = True
+            self._refresh()
             self._notify(str(exc), "Could not start recording")
             return
         except Exception as exc:  # noqa: BLE001
             log.exception("Failed to start recording")
-            self._set_state(State.ERROR)
+            self._error = True
+            self._refresh()
             self._notify(f"Could not start recording: {exc}")
             return
-        self._set_state(State.RECORDING)
-        self._notify(f"Recording started.\n{folder.name}")
+        self._error = False
+        self._refresh()
+        busy = f" ({self._jobs} still processing)" if self._jobs else ""
+        self._notify(f"Recording started.\n{folder.name}{busy}")
 
     def _stop_and_process(self) -> None:
         recording = self.recording
@@ -174,7 +196,7 @@ class TrayApp:
         folder = recording.stop()
         self.recording = None
         if folder is None:
-            self._set_state(State.IDLE)
+            self._refresh()
             return
         self._notify("Recording stopped. Processing...")
         self._process(folder)
@@ -190,20 +212,28 @@ class TrayApp:
         ).start()
 
     def _process(self, folder: Path) -> None:
-        self._set_state(State.PROCESSING)
+        """Process one session. Safe to run while a recording is in progress,
+        and safe to run several at once for back-to-back meetings."""
+        with self._lock:
+            self._jobs += 1
+        self._refresh()
         try:
             note = process_session(folder, self.cfg)
         except Exception as exc:  # noqa: BLE001
             log.exception("Processing failed")
-            self._set_state(State.ERROR)
+            self._error = True
             self._notify(
                 f"{exc}\nAudio is kept; use 'Process last recording' to retry.",
                 "Processing failed",
             )
             return
-        self._set_state(State.IDLE)
-        # FR-9: tell the user where the note landed.
-        self._notify(f"Note ready:\n{note.name}", APP_NAME)
+        else:
+            # FR-9: tell the user where the note landed.
+            self._notify(f"Note ready:\n{note.name}", APP_NAME)
+        finally:
+            with self._lock:
+                self._jobs -= 1
+            self._refresh()
 
     # -- folder shortcuts -------------------------------------------------
 
@@ -236,6 +266,13 @@ class TrayApp:
             # Never drop a recording silently on quit.
             self._notify("Stopping the recording before quitting...")
             self._stop_and_process()
+        if self._jobs:
+            # Processing runs on daemon threads, so quitting would abandon it.
+            # The audio and any cached transcriptions survive, so the work
+            # resumes rather than being lost -- but say so.
+            log.warning("Quitting with %d job(s) still processing; "
+                        "re-run 'Process last recording' to finish them",
+                        self._jobs)
         if self._hotkey:
             self._hotkey.stop()
         self._icon.stop()
@@ -272,6 +309,7 @@ class TrayApp:
                 "Use 'Process last recording' to finish them.",
                 APP_NAME,
             )
+        self._refresh()
 
     def run(self) -> int:
         spec = (self.cfg.ui or {}).get("hotkey", "ctrl+alt+r")

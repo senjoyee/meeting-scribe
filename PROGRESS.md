@@ -231,6 +231,28 @@ Menu: Start/Stop, Process last recording, Open notes folder, Open recordings
 folder, Open log, Quit. Quitting mid-recording stops and processes rather than
 dropping the audio.
 
+### Recording and processing run independently
+
+Stopping in the tray processes **automatically** — stop, transcribe,
+summarise, write the note, toast the filename. The CLI keeps them separate
+(`record` then `process`) because FR-12 defines them as separate commands.
+
+The first cut of the tray refused to start a recording while one was
+processing. That was wrong: processing a 32-minute call takes ~2.5 minutes,
+and back-to-back meetings are the normal case — you would have lost the start
+of the next one. The two touch different session folders and different
+resources, so there was never a reason to serialise them.
+
+State is now derived from two independent facts rather than one enum:
+recording outranks processing for the icon (it is the state you must not
+miss), and the tooltip still shows jobs in flight, e.g.
+`Meeting Scribe - RECORDING (1 processing)`. Several recordings can be
+processing at once.
+
+Quitting with jobs in flight logs a warning rather than pretending they
+finished — the audio and any cached transcriptions survive, so the work
+resumes via "Process last recording".
+
 ### The hotkey uses `ctypes`, not a package
 
 `RegisterHotKey` through `ctypes` rather than the `keyboard` package: no extra
