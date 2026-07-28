@@ -47,6 +47,19 @@ def process_session(session_dir: Path, cfg: Config) -> Path:
         raise PipelineError(f"No {MANIFEST_NAME} in {session_dir}")
 
     manifest = load_manifest(manifest_path)
+
+    # Another implementation of this project (C:\GenAI\meeting-scribe-02)
+    # records into the same %LOCALAPPDATA%\MeetingScribe\raw folder with an
+    # incompatible manifest schema. Say so plainly rather than failing later
+    # with a confusing "no audio chunks" error.
+    if "streams" not in manifest and "chunk_files" in manifest:
+        raise PipelineError(
+            f"{session_dir.name} was recorded by a different Meeting Scribe "
+            "implementation (its manifest uses 'chunk_files' rather than "
+            "'streams'), so this pipeline cannot process it. Process it with "
+            "the tool that recorded it, or delete the session."
+        )
+
     status = manifest.get("status")
     if status == "recording":
         log.warning(

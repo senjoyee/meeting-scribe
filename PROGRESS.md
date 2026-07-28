@@ -7,7 +7,7 @@ Milestone status against `meeting-scribe-spec.md` §9.
 | v0.1 — CLI proof of capture | **Done — verified on a real Teams call** |
 | v0.2 — Pipeline (chunker → transcribe → merge → Markdown) | **Done — run end to end against the real call** |
 | v0.3 — Summaries + note template | **Done — note written into the vault** |
-| v0.4 — Tray app | Not started |
+| v0.4 — Tray app | **Done — tray runs, hotkey registers, orphans detected** |
 | v1.0 — Hardening + packaging | Not started |
 
 ---
@@ -202,6 +202,76 @@ state given §12. It is `true` for now so a processing bug cannot destroy the
 only copy of a real recording. **This is a decision to revisit**: raw audio is
 client-confidential and currently accumulating in
 `%LOCALAPPDATA%\MeetingScribe\raw`.
+
+---
+
+---
+
+## v0.4 — what exists
+
+```
+tray.py      pystray icon, state colours, menu, toasts (FR-1, FR-8, FR-9)
+hotkey.py    global hotkey via ctypes RegisterHotKey (FR-1)
+orphans.py   unfinished-session detection (§8)
+```
+
+```bash
+python -m scribe tray
+```
+
+```bash
+python -m scribe status
+```
+
+Icon states (FR-8): grey circle idle, **red square recording**, amber circle
+processing, purple circle error. Shape changes as well as colour, so the state
+survives a busy tray background and colour-blindness.
+
+Menu: Start/Stop, Process last recording, Open notes folder, Open recordings
+folder, Open log, Quit. Quitting mid-recording stops and processes rather than
+dropping the audio.
+
+### The hotkey uses `ctypes`, not a package
+
+`RegisterHotKey` through `ctypes` rather than the `keyboard` package: no extra
+dependency, and no administrator rights (low-level keyboard hooks often need
+them). The constraint is that `RegisterHotKey` binds to the *calling* thread
+and delivers `WM_HOTKEY` to that thread's queue, so registration and the
+message loop share one dedicated thread. A bare key with no modifier is
+rejected outright — binding `r` alone would fire every time you typed it.
+
+### `RecordingSession` refactor
+
+The recorder was Ctrl+C-only. The tray needs to stop from whichever thread
+pystray happens to use, so all per-thread state — `KeepAwake` and PortAudio's
+init/terminate — now lives on one dedicated supervisor thread that runs for
+the whole recording. Entering and leaving those on different threads is
+exactly what segfaulted during v0.1. `record()` (the CLI) is now a thin
+wrapper. Verified by a programmatic start/stop with a tone: 3 chunks per
+stream, `sys` RMS 9536, status finalised to `recorded`, keep-awake released.
+
+### `scribe status` and the invisible-recording problem
+
+Yesterday a recording ran unnoticed for eight minutes because nothing surfaced
+active sessions. `orphans.py` distinguishes **abandoned** from **still
+running** by how recently a chunk was written (`STALE_AFTER`, 5 minutes) —
+capture writes every 60 s, so a few minutes of silence on disk is
+unambiguous. The tray warns on launch if a recording still appears live, and
+`scribe status` answers the question from a terminal.
+
+### A second implementation shares the same audio folder
+
+`C:\GenAI\meeting-scribe-02` is a parallel implementation of this project. It
+records into the **same** `%LOCALAPPDATA%\MeetingScribe\raw` folder with an
+incompatible manifest schema (`chunk_files`/`devices`/`pipeline` rather than
+`streams`), e.g. session `2026-07-27T204856`.
+
+`process` now detects a foreign manifest and says so plainly instead of
+failing later with a confusing "no audio chunks found". Orphan detection is
+unaffected — that session is `status: done`, so it is skipped anyway. **But
+the two tools should not record at the same time**: they would compete for the
+audio devices and interleave sessions in one folder. Worth pointing one of
+them at a different `raw` root if both are going to stay.
 
 ---
 

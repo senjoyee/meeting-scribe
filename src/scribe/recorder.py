@@ -30,74 +30,141 @@ class RecordingAborted(Exception):
     """Recording could not start, or had to stop for a hard reason."""
 
 
+class RecordingSession:
+    """A recording that can be started and stopped programmatically.
+
+    The CLI stops on Ctrl+C; the tray stops on a menu click or a hotkey, from
+    whichever thread pystray happens to use. So all the per-thread state —
+    KeepAwake (§5.1a) and PortAudio's init/terminate — lives on one dedicated
+    supervisor thread that runs for the whole recording. Entering and leaving
+    those on different threads is exactly what segfaulted during v0.1.
+    """
+
+    def __init__(self, cfg: Config, title: str | None = None):
+        self.cfg = cfg
+        self.title = title
+        self.session: Session | None = None
+        self.error: BaseException | None = None
+        self.stop_reason = "user stopped"
+        self._stop_event = threading.Event()
+        self._started_event = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    # -- lifecycle -------------------------------------------------------
+
+    def start(self, wait_timeout: float = 15.0) -> Path:
+        """Begin recording. Returns the session folder once capture is set up."""
+        cap = self.cfg.capture
+        ensure_dirs(raw_dir())
+
+        # Pre-flight: refuse to start a recording we cannot finish.
+        state, free = check_disk(raw_dir(), cap.min_free_disk_gb_warn,
+                                 cap.min_free_disk_gb_stop)
+        if state is DiskState.STOP:
+            raise RecordingAborted(
+                f"Only {free:.1f} GB free on the recording volume "
+                f"(minimum {cap.min_free_disk_gb_stop} GB). Free up space and retry."
+            )
+        if state is DiskState.WARN:
+            log.warning("Low disk space: %.1f GB free", free)
+
+        started = datetime.now().astimezone()
+        session_id = Session.make_session_id(started)
+        session = Session.create(session_dir(session_id), started, session_id)
+        session.title = self.title
+        session.sample_rate_out = cap.sample_rate_out
+        session.chunk_seconds = cap.chunk_seconds
+        session.save()
+        self.session = session
+
+        log.info("Session %s -> %s", session_id, session.dir)
+
+        self._thread = threading.Thread(
+            target=self._supervise, name="recording-supervisor", daemon=True
+        )
+        self._thread.start()
+        self._started_event.wait(timeout=wait_timeout)
+        return session.dir
+
+    def stop(self, timeout: float = 60.0) -> Path | None:
+        """Stop recording and finalise the session. Returns the folder."""
+        if self._thread is None:
+            return None
+        self._stop_event.set()
+        self._thread.join(timeout=timeout)
+        return self.session.dir if self.session else None
+
+    @property
+    def is_recording(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    @property
+    def session_dir(self) -> Path | None:
+        return self.session.dir if self.session else None
+
+    # -- the supervisor thread ------------------------------------------
+
+    def _supervise(self) -> None:
+        cap = self.cfg.capture
+        session = self.session
+        started = session.started
+        recorders: list = []
+        ctx = AudioContext()
+        try:
+            with KeepAwake(enabled=cap.keep_awake):
+                recorders = build_recorders(
+                    session, cap.sample_rate_out, cap.chunk_seconds,
+                    self._stop_event, ctx,
+                )
+                for r in recorders:
+                    r.start()
+                self._started_event.set()
+                try:
+                    self.stop_reason = _watch(recorders, self._stop_event, self.cfg)
+                finally:
+                    self._stop_event.set()
+                    for r in recorders:
+                        r.join(timeout=JOIN_TIMEOUT_S)
+
+                    # Terminating PortAudio while a thread is still inside it
+                    # segfaults the process - which is exactly how the
+                    # blocking-read design failed. If a thread would not come
+                    # back, leak the context instead: the audio is already on
+                    # disk, and an ugly leak beats losing the session report.
+                    stragglers = [r.stream_name for r in recorders if r.is_alive()]
+                    if stragglers:
+                        log.error(
+                            "Capture thread(s) %s did not stop; leaving PortAudio "
+                            "initialised to avoid a crash on exit", stragglers
+                        )
+                    else:
+                        ctx.terminate()
+        except BaseException as exc:  # noqa: BLE001 - surfaced to the caller
+            self.error = exc
+            log.exception("Recording supervisor failed")
+        finally:
+            self._started_event.set()
+            stopped = datetime.now().astimezone()
+            failed = [r for r in recorders if r.error is not None]
+            status = (
+                "failed" if recorders and len(failed) == len(recorders) else "recorded"
+            )
+            session.finish(stopped, status=status)
+            _report(session, started, stopped, self.stop_reason, failed, recorders)
+
+
 def record(cfg: Config, title: str | None = None) -> Path:
     """Record until Ctrl+C (or a disk-full stop). Returns the session folder."""
-    cap = cfg.capture
-    ensure_dirs(raw_dir())
-
-    # Pre-flight: refuse to start a recording we cannot finish.
-    state, free = check_disk(raw_dir(), cap.min_free_disk_gb_warn,
-                             cap.min_free_disk_gb_stop)
-    if state is DiskState.STOP:
-        raise RecordingAborted(
-            f"Only {free:.1f} GB free on the recording volume "
-            f"(minimum {cap.min_free_disk_gb_stop} GB). Free up space and retry."
-        )
-    if state is DiskState.WARN:
-        log.warning("Low disk space: %.1f GB free", free)
-
-    started = datetime.now().astimezone()
-    session_id = Session.make_session_id(started)
-    session = Session.create(session_dir(session_id), started, session_id)
-    session.title = title
-    session.sample_rate_out = cap.sample_rate_out
-    session.chunk_seconds = cap.chunk_seconds
-    session.save()
-
-    log.info("Session %s -> %s", session_id, session.dir)
+    session = RecordingSession(cfg, title=title)
+    folder = session.start()
     log.info("Recording. Press Ctrl+C to stop.")
-
-    stop_event = threading.Event()
-    stop_reason = "user stopped"
-
-    # KeepAwake must be entered on this thread and released on it (§5.1a).
-    # AudioContext likewise: PortAudio is initialised and terminated here, on
-    # the main thread, never inside a capture thread.
-    ctx = AudioContext()
-    with KeepAwake(enabled=cap.keep_awake):
-        recorders = build_recorders(session, cap.sample_rate_out,
-                                    cap.chunk_seconds, stop_event, ctx)
-        for r in recorders:
-            r.start()
-        try:
-            stop_reason = _watch(recorders, stop_event, cfg)
-        except KeyboardInterrupt:
-            log.info("Ctrl+C - stopping...")
-        finally:
-            stop_event.set()
-            for r in recorders:
-                r.join(timeout=JOIN_TIMEOUT_S)
-
-            # Terminating PortAudio while a thread is still inside it
-            # segfaults the process — which is exactly how the blocking-read
-            # design failed. If a thread would not come back, leak the context
-            # instead: the audio is already on disk, and an ugly leak at exit
-            # beats losing the session report to a crash.
-            stragglers = [r.stream_name for r in recorders if r.is_alive()]
-            if stragglers:
-                log.error("Capture thread(s) %s did not stop; leaving PortAudio "
-                          "initialised to avoid a crash on exit", stragglers)
-            else:
-                ctx.terminate()
-
-    stopped = datetime.now().astimezone()
-
-    failed = [r for r in recorders if r.error is not None]
-    status = "failed" if len(failed) == len(recorders) else "recorded"
-    session.finish(stopped, status=status)
-
-    _report(session, started, stopped, stop_reason, failed, recorders)
-    return session.dir
+    try:
+        while session.is_recording:
+            session._thread.join(timeout=0.5)
+    except KeyboardInterrupt:
+        log.info("Ctrl+C - stopping...")
+    session.stop()
+    return folder
 
 
 def _watch(recorders, stop_event: threading.Event, cfg: Config) -> str:

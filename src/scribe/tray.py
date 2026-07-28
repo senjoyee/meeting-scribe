@@ -1,0 +1,293 @@
+"""System-tray application (spec §9 milestone v0.4; FR-1, FR-8, FR-9, FR-13).
+
+The icon is the whole user interface. It shows state at a glance — which is
+the thing that was missing when a recording ran unnoticed for eight minutes
+during v0.1 testing — and start/stop is one click or one hotkey.
+
+Threading model, which matters here:
+
+* pystray owns the main thread and runs the icon's event loop there.
+* Recording lives on its own supervisor thread (see RecordingSession); menu
+  clicks only signal it.
+* Processing runs on a worker thread so a long transcription never freezes
+  the menu.
+* The hotkey has its own thread, because RegisterHotKey binds to the thread
+  that calls it.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import subprocess
+import threading
+from enum import Enum
+from pathlib import Path
+
+import pystray
+from PIL import Image, ImageDraw
+
+from .config import Config
+from .hotkey import HotkeyError, HotkeyListener
+from .orphans import find_orphans
+from .paths import log_dir, raw_dir
+from .pipeline import process_session
+from .recorder import RecordingAborted, RecordingSession
+
+log = logging.getLogger(__name__)
+
+APP_NAME = "Meeting Scribe"
+ICON_SIZE = 64
+
+
+class State(Enum):
+    """Tray states (FR-8)."""
+
+    IDLE = "idle"
+    RECORDING = "recording"
+    PROCESSING = "processing"
+    ERROR = "error"
+
+
+# Deliberately high-contrast so the state reads at 16x16 in the system tray.
+_COLOURS = {
+    State.IDLE: (120, 130, 140),      # grey
+    State.RECORDING: (220, 50, 50),   # red
+    State.PROCESSING: (230, 160, 40), # amber
+    State.ERROR: (150, 40, 160),      # purple
+}
+
+_TOOLTIPS = {
+    State.IDLE: f"{APP_NAME} - idle",
+    State.RECORDING: f"{APP_NAME} - RECORDING",
+    State.PROCESSING: f"{APP_NAME} - processing...",
+    State.ERROR: f"{APP_NAME} - error (see log)",
+}
+
+
+def make_icon(state: State) -> Image.Image:
+    """A filled circle in the state colour; a square while recording.
+
+    Shape as well as colour, so the state is still distinguishable for
+    colour-blind users and on a busy tray background.
+    """
+    image = Image.new("RGBA", (ICON_SIZE, ICON_SIZE), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    colour = _COLOURS[state] + (255,)
+    pad = 8
+    box = (pad, pad, ICON_SIZE - pad, ICON_SIZE - pad)
+    if state is State.RECORDING:
+        draw.rectangle(box, fill=colour)
+    else:
+        draw.ellipse(box, fill=colour)
+    return image
+
+
+class TrayApp:
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.state = State.IDLE
+        self.recording: RecordingSession | None = None
+        self._lock = threading.Lock()
+        self._icon = pystray.Icon(
+            "meeting-scribe", make_icon(State.IDLE), _TOOLTIPS[State.IDLE],
+            menu=self._build_menu(),
+        )
+        self._hotkey: HotkeyListener | None = None
+
+    # -- state -----------------------------------------------------------
+
+    def _set_state(self, state: State) -> None:
+        self.state = state
+        self._icon.icon = make_icon(state)
+        self._icon.title = _TOOLTIPS[state]
+        self._icon.update_menu()
+
+    def _notify(self, message: str, title: str = APP_NAME) -> None:
+        """Windows toast (FR-9). Never let a notification failure break flow."""
+        try:
+            self._icon.notify(message, title)
+        except Exception:  # noqa: BLE001
+            log.debug("Toast notification failed", exc_info=True)
+
+    # -- menu ------------------------------------------------------------
+
+    def _build_menu(self) -> pystray.Menu:
+        return pystray.Menu(
+            pystray.MenuItem(
+                lambda _: "Stop recording" if self._is_recording() else "Start recording",
+                self._on_toggle,
+                default=True,
+                enabled=lambda _: self.state is not State.PROCESSING,
+            ),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem(
+                "Process last recording",
+                self._on_process_last,
+                enabled=lambda _: self.state is State.IDLE,
+            ),
+            pystray.MenuItem("Open notes folder", self._on_open_notes),
+            pystray.MenuItem("Open recordings folder", self._on_open_raw),
+            pystray.MenuItem("Open log", self._on_open_log),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Quit", self._on_quit),
+        )
+
+    def _is_recording(self) -> bool:
+        return self.recording is not None and self.recording.is_recording
+
+    # -- actions ---------------------------------------------------------
+
+    def _on_toggle(self, *_args) -> None:
+        # Called from pystray's thread and from the hotkey thread, so guard it.
+        # Double-start is idempotent (§8): a second trigger is ignored.
+        with self._lock:
+            if self.state is State.PROCESSING:
+                self._notify("Still processing the last recording.")
+                return
+            if self._is_recording():
+                threading.Thread(target=self._stop_and_process, daemon=True).start()
+            else:
+                self._start()
+
+    def _start(self) -> None:
+        try:
+            self.recording = RecordingSession(self.cfg, title=None)
+            folder = self.recording.start()
+        except RecordingAborted as exc:
+            log.error("%s", exc)
+            self._set_state(State.ERROR)
+            self._notify(str(exc), "Could not start recording")
+            return
+        except Exception as exc:  # noqa: BLE001
+            log.exception("Failed to start recording")
+            self._set_state(State.ERROR)
+            self._notify(f"Could not start recording: {exc}")
+            return
+        self._set_state(State.RECORDING)
+        self._notify(f"Recording started.\n{folder.name}")
+
+    def _stop_and_process(self) -> None:
+        recording = self.recording
+        if recording is None:
+            return
+        folder = recording.stop()
+        self.recording = None
+        if folder is None:
+            self._set_state(State.IDLE)
+            return
+        self._notify("Recording stopped. Processing...")
+        self._process(folder)
+
+    def _on_process_last(self, *_args) -> None:
+        orphans = find_orphans(raw_dir())
+        pending = [o for o in orphans if not o.looks_active]
+        if not pending:
+            self._notify("No unprocessed recordings found.")
+            return
+        threading.Thread(
+            target=self._process, args=(pending[0].path,), daemon=True
+        ).start()
+
+    def _process(self, folder: Path) -> None:
+        self._set_state(State.PROCESSING)
+        try:
+            note = process_session(folder, self.cfg)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("Processing failed")
+            self._set_state(State.ERROR)
+            self._notify(
+                f"{exc}\nAudio is kept; use 'Process last recording' to retry.",
+                "Processing failed",
+            )
+            return
+        self._set_state(State.IDLE)
+        # FR-9: tell the user where the note landed.
+        self._notify(f"Note ready:\n{note.name}", APP_NAME)
+
+    # -- folder shortcuts -------------------------------------------------
+
+    def _on_open_notes(self, *_args) -> None:
+        folder = (self.cfg.output or {}).get("folder")
+        self._open(Path(folder) if folder else None)
+
+    def _on_open_raw(self, *_args) -> None:
+        self._open(raw_dir())
+
+    def _on_open_log(self, *_args) -> None:
+        self._open(log_dir() / "scribe.log")
+
+    def _open(self, path: Path | None) -> None:
+        if not path:
+            self._notify("That location is not configured.")
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True) if path.suffix else \
+                path.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(path))  # noqa: S606 - Windows shell open
+        except OSError as exc:
+            log.warning("Could not open %s: %s", path, exc)
+            self._notify(f"Could not open {path}")
+
+    # -- quit -------------------------------------------------------------
+
+    def _on_quit(self, *_args) -> None:
+        if self._is_recording():
+            # Never drop a recording silently on quit.
+            self._notify("Stopping the recording before quitting...")
+            self._stop_and_process()
+        if self._hotkey:
+            self._hotkey.stop()
+        self._icon.stop()
+
+    # -- startup ----------------------------------------------------------
+
+    def _on_ready(self, icon) -> None:
+        icon.visible = True
+        self._check_orphans()
+
+    def _check_orphans(self) -> None:
+        """§8: offer to process anything left unfinished by a previous run."""
+        orphans = find_orphans(raw_dir())
+        if not orphans:
+            return
+
+        active = [o for o in orphans if o.looks_active]
+        pending = [o for o in orphans if not o.looks_active]
+
+        if active:
+            # This is the case that went unnoticed during v0.1 testing.
+            log.warning("A recording appears to still be running: %s",
+                        active[0].label)
+            self._notify(
+                f"A recording still appears active:\n{active[0].label}",
+                "Recording in progress elsewhere",
+            )
+        if pending:
+            log.info("%d unprocessed recording(s) found", len(pending))
+            for o in pending:
+                log.info("  %s", o.label)
+            self._notify(
+                f"{len(pending)} unprocessed recording(s).\n"
+                "Use 'Process last recording' to finish them.",
+                APP_NAME,
+            )
+
+    def run(self) -> int:
+        spec = (self.cfg.ui or {}).get("hotkey", "ctrl+alt+r")
+        try:
+            self._hotkey = HotkeyListener(spec, self._on_toggle)
+            if not self._hotkey.start():
+                log.warning("Continuing without a global hotkey")
+        except HotkeyError as exc:
+            log.warning("Hotkey disabled: %s", exc)
+            self._hotkey = None
+
+        log.info("Tray running. Hotkey: %s. Right-click the icon for the menu.",
+                 spec)
+        self._icon.run(setup=self._on_ready)
+        return 0
+
+
+def run_tray(cfg: Config) -> int:
+    return TrayApp(cfg).run()

@@ -47,6 +47,11 @@ def build_parser() -> argparse.ArgumentParser:
              "uploading a meeting",
     )
 
+    sub.add_parser("tray", help="run the system-tray app (hotkey + menu)")
+    sub.add_parser(
+        "status", help="show active and unprocessed recordings"
+    )
+
     return p
 
 
@@ -79,6 +84,35 @@ def main(argv: list[str] | None = None) -> int:
             log.error("%s", exc)
             return 1
         print(f"\nRaw audio and session.json are in:\n  {folder}")
+        return 0
+
+    if args.command == "tray":
+        from .tray import run_tray
+
+        return run_tray(cfg)
+
+    if args.command == "status":
+        from .orphans import find_orphans
+        from .paths import raw_dir
+
+        orphans = find_orphans(raw_dir())
+        if not orphans:
+            print("No active or unprocessed recordings.")
+            return 0
+
+        active = [o for o in orphans if o.looks_active]
+        pending = [o for o in orphans if not o.looks_active]
+        if active:
+            print("RECORDING NOW (a scribe process is still writing chunks):")
+            for o in active:
+                print(f"  {o.label}")
+                print(f"    {o.path}")
+            print()
+        if pending:
+            print(f"Unprocessed ({len(pending)}):")
+            for o in pending:
+                print(f"  {o.label}")
+            print("\nRun `python -m scribe process` to finish the most recent.")
         return 0
 
     if args.command == "check-azure":
