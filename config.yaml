@@ -12,8 +12,14 @@ azure_openai:
   # Resource base URL only - the /openai/deployments/... path is built in code.
   endpoint: "https://ai-joyeesen-5297.cognitiveservices.azure.com"
   api_version: "2024-06-01"
+  # Keep `whisper`. The gpt-4o-transcribe family is deployed on this resource
+  # but rejects response_format=verbose_json, so it returns no segment
+  # timestamps - and the merger (§5.5) builds the Me/Others timeline entirely
+  # from those. Verified against the live endpoint 2026-07-28.
   audio_deployment: "whisper"
-  chat_deployment: "gpt-4o"
+  # Deployments actually present on this resource: gpt-5.4, gpt-5.4-mini,
+  # gpt-5.4-nano, gpt-5.6-luna, DeepSeek-V4-Flash.
+  chat_deployment: "gpt-5.4"
   auth: "api_key"                      # api_key | entra_id
 
 capture:

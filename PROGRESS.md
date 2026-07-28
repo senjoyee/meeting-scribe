@@ -153,6 +153,36 @@ no segment was lost. It cost roughly a minute of wall clock. If that becomes
 annoying, drop `parallel_uploads` to 2 — throughput is quota-bound here, not
 concurrency-bound.
 
+### Why the audio deployment stays on `whisper`
+
+`gpt-4o-mini-transcribe` is deployed on this resource and was considered as a
+way to dodge the 429s. Tested against the live endpoint on 2026-07-28:
+
+```
+whisper                 -> 200, 8 timestamped segments in a 68-second clip
+gpt-4o-mini-transcribe  -> 400 "response_format 'verbose_json' is not
+                           compatible with model 'gpt-4o-mini-transcribe'"
+```
+
+It supports only `json` and `text`, so it returns no segment timestamps. The
+merger builds the entire Me/Others timeline from those, and §5.4's fallback
+would degrade to whole-segment granularity: 173 alternating lines would become
+~9 seven-minute blocks. Unusable as a transcript and much worse input for the
+summariser.
+
+The 429s are also unrelated to model choice — rate limits attach to a
+deployment's quota allocation. The fixes are raising the whisper deployment's
+quota in the portal, or lowering `parallel_uploads`.
+
+### Deployments actually available on this resource
+
+Listed 2026-07-28: `whisper`, `gpt-4o-mini-transcribe`, `gpt-5.4`,
+`gpt-5.4-mini`, `gpt-5.4-nano`, `gpt-5.6-luna`, `DeepSeek-V4-Flash`,
+`text-embedding-3-large`, `text-embedding-3-small`.
+
+The spec's example `chat_deployment: "gpt-4o"` does **not** exist here and
+would have failed on the first summariser call. Now set to `gpt-5.4`.
+
 ### The silence floor was measured, not guessed
 
 Per-10-second RMS across the real call:
