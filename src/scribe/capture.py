@@ -78,16 +78,30 @@ class AudioContext:
     """
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._pa = pyaudio.PyAudio()
+        # PortAudio enumerates devices once, at Pa_Initialize. After a headset
+        # is unplugged the cached list still names the old device, so picking
+        # up a *newly default* one needs a full re-init (NFR-4). `generation`
+        # lets both capture threads agree on whether that has already happened,
+        # so a single unplug rebuilds once rather than twice.
+        self._generation = 0
+        self._streams: set = set()
+
+    @property
+    def generation(self) -> int:
+        with self._lock:
+            return self._generation
 
     def lookup(self, find_device: Callable[[pyaudio.PyAudio], DeviceInfo]) -> DeviceInfo:
         with self._lock:
             return find_device(self._pa)
 
-    def open_input(self, device: DeviceInfo, callback):
+    def open_input(self, device: DeviceInfo, callback) -> tuple:
+        """Open a stream. Returns (stream, generation) so the caller can tell
+        whether its handle predates a rebuild."""
         with self._lock:
-            return self._pa.open(
+            stream = self._pa.open(
                 format=pyaudio.paInt16,
                 channels=device.channels,
                 rate=device.sample_rate,
@@ -96,17 +110,55 @@ class AudioContext:
                 frames_per_buffer=FRAMES_PER_BUFFER,
                 stream_callback=callback,
             )
+            self._streams.add(stream)
+            return stream, self._generation
 
     def close_stream(self, stream) -> None:
         with self._lock:
+            self._streams.discard(stream)
+            self._close(stream)
+
+    def _close(self, stream) -> None:
+        try:
+            stream.stop_stream()
+            stream.close()
+        except OSError as exc:
+            log.debug("error closing stream: %s", exc)
+
+    def rebuild(self, seen_generation: int) -> int:
+        """Re-initialise PortAudio so a new default device becomes visible.
+
+        Every open stream is closed first. Terminating PortAudio underneath a
+        live stream is the same class of bug that segfaulted the interpreter in
+        v0.1, so it is not optional. The other capture thread will notice its
+        stream went inactive and reopen against the new instance.
+
+        Returns the current generation. If it already moved past
+        `seen_generation`, another thread rebuilt and this call does nothing.
+        """
+        with self._lock:
+            if self._generation != seen_generation:
+                log.debug("Device list already rebuilt (generation %d)",
+                          self._generation)
+                return self._generation
+
+            log.warning("Re-initialising audio to pick up device changes")
+            for stream in list(self._streams):
+                self._close(stream)
+            self._streams.clear()
             try:
-                stream.stop_stream()
-                stream.close()
-            except OSError as exc:
-                log.debug("error closing stream: %s", exc)
+                self._pa.terminate()
+            except Exception:  # noqa: BLE001
+                log.debug("terminate during rebuild failed", exc_info=True)
+            self._pa = pyaudio.PyAudio()
+            self._generation += 1
+            return self._generation
 
     def terminate(self) -> None:
         with self._lock:
+            for stream in list(self._streams):
+                self._close(stream)
+            self._streams.clear()
             self._pa.terminate()
 
     def __enter__(self) -> "AudioContext":
@@ -144,6 +196,7 @@ class StreamRecorder(threading.Thread):
 
         self._queue: queue.Queue[bytes] = queue.Queue(maxsize=QUEUE_MAXSIZE)
         self._stream = None
+        self._generation = 0
         self._device: DeviceInfo | None = None
         self._resampler: Resampler | None = None
         self._starvation = StarvationTracker(STARVATION_THRESHOLD_S)
@@ -219,10 +272,27 @@ class StreamRecorder(threading.Thread):
 
         Returns False if the thread should stop.
         """
+        # Our handle is stale if another thread re-initialised PortAudio to
+        # pick up a device change. Reopen against the new instance.
+        if self.ctx.generation != self._generation:
+            log.info("[%s] audio was re-initialised; reopening", self.stream_name)
+            return self._recover(reason="device list rebuilt")
+
         # A live-but-idle loopback stream still reports active; an unplugged
         # device does not. That distinction is the only reliable way to tell
         # genuine silence from device loss now that blocking reads are gone.
-        if self._stream is not None and not self._stream.is_active():
+        #
+        # is_active() *raises* OSError("Stream not open") on a stream that has
+        # been closed underneath us - which is exactly what a rebuild does.
+        # Letting that propagate killed both capture threads outright, so a
+        # dead handle is treated as device loss, not as a crash.
+        try:
+            active = self._stream is not None and self._stream.is_active()
+        except OSError as exc:
+            log.debug("[%s] stream handle is dead: %s", self.stream_name, exc)
+            active = False
+
+        if not active:
             log.warning("[%s] stream became inactive - device lost?",
                         self.stream_name)
             return self._recover(reason="stream inactive")
@@ -308,7 +378,7 @@ class StreamRecorder(threading.Thread):
         self._device = device
         # A fresh device means a fresh clock, so the resampler starts clean.
         self._resampler = Resampler(device.sample_rate, self.out_rate, channels=1)
-        self._stream = self.ctx.open_input(device, self._callback)
+        self._stream, self._generation = self.ctx.open_input(device, self._callback)
         log.info(
             "[%s] capturing from '%s' at %d Hz -> %d Hz mono",
             self.stream_name, device.name, device.sample_rate, self.out_rate,
@@ -319,6 +389,9 @@ class StreamRecorder(threading.Thread):
             return
         try:
             self.ctx.close_stream(self._stream)
+        except OSError as exc:
+            # Already closed by a rebuild; nothing to do.
+            log.debug("[%s] close_stream: %s", self.stream_name, exc)
         finally:
             self._stream = None
 
@@ -367,6 +440,13 @@ class StreamRecorder(threading.Thread):
         gap_start = datetime.now().astimezone()
         self._close_chunk()   # keep what we already have
         self._close_stream()
+
+        # Re-initialise PortAudio so a *newly default* device becomes visible
+        # (NFR-4). Without this the cached device list still names the headset
+        # that was just unplugged, and every reopen attempt targets a device
+        # that no longer exists. Whichever stream notices first does the
+        # rebuild; the other sees the generation has moved and just reopens.
+        self._generation = self.ctx.rebuild(self._generation)
 
         if not self._open_with_retry(forever=False):
             return False
