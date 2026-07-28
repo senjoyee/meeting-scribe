@@ -4,7 +4,7 @@ Milestone status against `meeting-scribe-spec.md` §9.
 
 | Milestone | Status |
 |-----------|--------|
-| v0.1 — CLI proof of capture | **Code complete; awaiting live Teams-call test** |
+| v0.1 — CLI proof of capture | **Done — verified on a real Teams call** |
 | v0.2 — Pipeline (chunker → transcribe → merge → Markdown) | Not started |
 | v0.3 — Summaries + note template | Not started |
 | v0.4 — Tray app | Not started |
@@ -88,10 +88,20 @@ user to be poking rather than a real call:
   microphone open. A `scribe status` command that reports any live session
   would be a cheap stopgap.
 
-**Still outstanding:** a call where the far side actually talks, to prove their
-audio reaches the `sys` stream. Check `python -m scribe devices` matches the
-device the call is actually heard through *including Teams' own output
-setting*, then verify with `check_session.py`.
+### Gate passed — 2026-07-28
+
+A real 32-minute Teams call, started mid-meeting: 33/33 chunks on both
+streams, no gaps, no dropped buffers, clean Ctrl+C stop.
+
+- **`sys`: audio present in all 33 chunks.** The other participants were
+  captured continuously for the full call. This is the milestone question,
+  and it's answered — bot-free loopback capture works against real Teams
+  audio, not just a synthetic tone.
+- `mic`: silent for the first ~9 chunks, then audio for the rest — matches
+  the user listening first and speaking later.
+
+v0.1 is done. Loopback capture — named in §9 as the riskiest unknown in the
+whole spec — is now verified end to end.
 
 ---
 
