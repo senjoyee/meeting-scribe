@@ -20,6 +20,10 @@ dependencies = [
     # mono PCM and avoids requiring an ffmpeg binary on the machine. See
     # PROGRESS.md.
     "audioop-lts>=0.2; python_version >= '3.13'",
+    "pystray>=0.19",          # system-tray icon and notifications (v0.4)
+    # Required by pystray for icon images -- not optional, and not separately
+    # chosen: pystray cannot construct an Icon without PIL.Image.
+    "pillow>=10.0",
 ]
 
 [project.scripts]
