@@ -5,7 +5,7 @@ Milestone status against `meeting-scribe-spec.md` §9.
 | Milestone | Status |
 |-----------|--------|
 | v0.1 — CLI proof of capture | **Done — verified on a real Teams call** |
-| v0.2 — Pipeline (chunker → transcribe → merge → Markdown) | **Code complete; needs a real Azure endpoint + key to run** |
+| v0.2 — Pipeline (chunker → transcribe → merge → Markdown) | **Done — run end to end against the real call** |
 | v0.3 — Summaries + note template | Not started |
 | v0.4 — Tray app | Not started |
 | v1.0 — Hardening + packaging | Not started |
@@ -132,6 +132,26 @@ failure re-uploads only what did not succeed.
 sys/mic start offset was preserved end to end. `mic_seg_0001` — the opening 8
 minutes where the user had not yet spoken — was correctly detected as silent at
 peak RMS 8 and excluded, cutting billable audio from 64.3 to 56.4 minutes.
+
+### End-to-end run on the real call — 2026-07-28
+
+9/9 non-silent segments transcribed, 523 raw utterances merged into 173 lines
+(68 `Me`, 105 `Others`, 4,189 words), timestamps monotonic across the full
+09:40:09 → 10:12:09 span. 56.4 billable minutes. Wall-clock time ~2.5 minutes.
+
+**126 speaker changes** across those 173 lines. That is the number that proves
+the merger works: if it were concatenating the two streams rather than
+interleaving them on absolute time, the count would be 2. This is the failure
+mode that would have looked fine in the output while being silently wrong.
+
+Domain vocabulary from `vocabulary_hint` came through (SAP ×3, Avantra ×1,
+Basis ×3).
+
+**Azure rate-limits this resource hard.** A dozen HTTP 429s across the run with
+`parallel_uploads: 4`; exponential backoff with jitter recovered every one and
+no segment was lost. It cost roughly a minute of wall clock. If that becomes
+annoying, drop `parallel_uploads` to 2 — throughput is quota-bound here, not
+concurrency-bound.
 
 ### The silence floor was measured, not guessed
 
