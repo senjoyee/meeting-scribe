@@ -9,8 +9,9 @@
 # here into one. See PROGRESS.md.
 
 azure_openai:
-  endpoint: "https://<resource>.openai.azure.com"
-  api_version: "2024-06-01"            # TODO: pin to the version you deploy against
+  # Resource base URL only - the /openai/deployments/... path is built in code.
+  endpoint: "https://ai-joyeesen-5297.cognitiveservices.azure.com"
+  api_version: "2024-06-01"
   audio_deployment: "whisper"
   chat_deployment: "gpt-4o"
   auth: "api_key"                      # api_key | entra_id

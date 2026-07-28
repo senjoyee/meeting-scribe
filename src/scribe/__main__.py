@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from .config import ConfigError, load_config
+from .envfile import load_env_file
 from .logging_setup import setup_logging
 
 log = logging.getLogger("scribe")
@@ -51,6 +52,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     setup_logging(verbose=args.verbose)
+
+    # Secrets live in the environment (NFR-2); a .env file is a convenient way
+    # to populate it. Real environment variables take precedence.
+    load_env_file()
 
     try:
         cfg = load_config(args.config)

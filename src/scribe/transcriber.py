@@ -23,10 +23,11 @@ from pathlib import Path
 import requests
 
 from .chunker import Segment
+from .envfile import API_KEY_NAMES, resolve_api_key
 
 log = logging.getLogger(__name__)
 
-API_KEY_ENV = "AZURE_OPENAI_API_KEY"
+API_KEY_ENV = API_KEY_NAMES[0]
 
 # Retry policy for 429s and transient 5xx (§8). Segments are independent, so a
 # stalled one never blocks the rest.
@@ -79,13 +80,16 @@ class AzureConfig:
 
 
 def get_api_key() -> str:
-    key = os.environ.get(API_KEY_ENV)
+    key, found_as = resolve_api_key()
     if not key:
         raise AuthError(
-            f"{API_KEY_ENV} is not set. Set it in your shell before running:\n"
-            f'    set {API_KEY_ENV}=<your-key>          (cmd)\n'
-            f'    $env:{API_KEY_ENV} = "<your-key>"     (PowerShell)'
+            f"No Azure API key found. Set {API_KEY_ENV} in your environment, "
+            "or put it in a .env file in the project root:\n"
+            f"    {API_KEY_ENV}=<your-key>\n"
+            f"(also accepted: {', '.join(API_KEY_NAMES[1:])})"
         )
+    if found_as != API_KEY_ENV:
+        log.debug("Using API key from %s", found_as)
     return key
 
 
