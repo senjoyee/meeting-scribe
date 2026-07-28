@@ -1,0 +1,82 @@
+"""CLI smoke tests.
+
+These exist because a malformed help string once broke *every* command while
+the whole suite stayed green: argparse treats '%' in help text as a format
+specifier, so a bare "%LOCALAPPDATA%" raised "badly formed help string" the
+moment the parser was constructed. Nothing else touched build_parser(), so
+nothing caught it.
+
+Anything that builds the parser or dispatches a command belongs here.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from scribe.__main__ import build_parser, main
+
+COMMANDS = (
+    "record", "devices", "process", "check-azure", "tray", "status",
+    "costs", "init-config",
+)
+
+
+def test_the_parser_can_be_built():
+    """The regression: this raised ValueError and broke every command."""
+    assert build_parser() is not None
+
+
+def test_help_renders_without_error():
+    """format_help() is what actually evaluates the help strings."""
+    assert "Meeting Scribe" in build_parser().format_help()
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_every_command_is_registered(command):
+    assert command in build_parser().format_help()
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_every_subcommand_help_renders(command):
+    """Each subparser's own help text must also be well formed."""
+    parser = build_parser()
+    action = next(
+        a for a in parser._subparsers._group_actions if hasattr(a, "choices")
+    )
+    assert action.choices[command].format_help()
+
+
+def test_a_command_is_required():
+    with pytest.raises(SystemExit):
+        build_parser().parse_args([])
+
+
+def test_unknown_command_exits():
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["nonsense"])
+
+
+def test_record_accepts_a_title():
+    assert build_parser().parse_args(["record", "--title", "X"]).title == "X"
+
+
+def test_process_folder_is_optional():
+    assert build_parser().parse_args(["process"]).folder is None
+    assert build_parser().parse_args(["process", "somewhere"]).folder == "somewhere"
+
+
+def test_global_flags_parse():
+    args = build_parser().parse_args(["-v", "--config", "c.yaml", "devices"])
+    assert args.verbose is True
+    assert args.config == "c.yaml"
+
+
+def test_help_exits_cleanly(capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["--help"])
+    assert exc.value.code == 0
+
+
+def test_bad_config_path_returns_an_error_code(tmp_path):
+    """A missing config must be a clean exit code, not a traceback."""
+    assert main(["--config", str(tmp_path / "nope.yaml"), "devices"]) == 2

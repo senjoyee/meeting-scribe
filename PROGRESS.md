@@ -8,7 +8,7 @@ Milestone status against `meeting-scribe-spec.md` §9.
 | v0.2 — Pipeline (chunker → transcribe → merge → Markdown) | **Done — run end to end against the real call** |
 | v0.3 — Summaries + note template | **Done — note written into the vault** |
 | v0.4 — Tray app | **Done — tray runs, hotkey registers, orphans detected** |
-| v1.0 — Hardening + packaging | Not started |
+| v1.0 — Hardening + packaging | **Mostly done** — see below |
 
 ---
 
@@ -294,6 +294,68 @@ unaffected — that session is `status: done`, so it is skipped anyway. **But
 the two tools should not record at the same time**: they would compete for the
 audio devices and interleave sessions in one folder. Worth pointing one of
 them at a different `raw` root if both are going to stay.
+
+---
+
+## v1.0 — hardening
+
+| Item (§9) | Status |
+|-----------|--------|
+| Device-change resilience (NFR-4) | Done |
+| Config validation | Done |
+| Cost logging (NFR-5) | Done |
+| Retry queue (FR-11) | Done via resume + orphans |
+| Packaging | pipx path done; single-exe not attempted |
+
+### Device-change resilience now actually works
+
+Previously deferred and honestly documented as such: recovery reused the same
+PortAudio instance, which caches its device list at `Pa_Initialize`, so a
+headset swap could never surface a newly-default device.
+
+`AudioContext.rebuild()` now closes every open stream, terminates PortAudio
+and re-initialises. Closing first is mandatory — terminating underneath a live
+stream is the v0.1 segfault, and the stubbed test asserts on exactly that. A
+generation counter means one unplug rebuilds once, not once per capture
+thread.
+
+**Real hardware caught what stubs could not:** `is_active()` *raises*
+`OSError("Stream not open")` on a stream closed underneath us, rather than
+returning `False`. That exception escaped and killed both capture threads. A
+dead handle is now treated as device loss. Verified by forcing a rebuild
+mid-recording: both streams recovered in 0.0 s, gaps recorded, tone still at
+RMS ~9536 either side.
+
+### Two bugs found by writing the tests, not by running the code
+
+1. **`x or default` treats 0 as absent.** `parallel_uploads: 0` was silently
+   rewritten to 4 rather than rejected. Numeric config now defaults only on
+   absent-or-null. Silently ignoring what someone wrote in a config file is
+   worse than refusing to start.
+2. **A `%` in an argparse help string broke every command.** `%LOCALAPPDATA%`
+   in `init-config`'s help raised "badly formed help string" when the parser
+   was constructed — so `scribe --help`, `scribe devices`, everything. **197
+   tests passed while the entire CLI was dead**, because nothing called
+   `build_parser()`. `tests/test_cli.py` now covers parser construction and
+   every subcommand's help.
+
+### Cost logging records units, not currency
+
+`costs.csv` under `%LOCALAPPDATA%\MeetingScribe`, one row per meeting, plus
+`scribe costs` for totals. It records audio minutes and token counts rather
+than pounds: rates vary by resource and region and change over time, so a
+currency figure baked into the code would be wrong within months.
+
+### Packaging
+
+`pipx install .` works. The blocker was config discovery — `config.yaml` was
+found via `__file__.parents[2]`, which points somewhere meaningless once the
+package sits in site-packages. Config and `.env` are now searched for in
+several locations, user copy first, and `scribe init-config` seeds one.
+
+**Single-file exe was not attempted.** PyInstaller would need a new
+dependency, and bundling PortAudio's native DLL plus Pillow is its own
+project. `pipx` gives a working `scribe` command on PATH, which was the point.
 
 ---
 

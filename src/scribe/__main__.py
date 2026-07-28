@@ -49,6 +49,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("tray", help="run the system-tray app (hotkey + menu)")
     sub.add_parser("costs", help="show transcription usage totals (NFR-5)")
+    # NOTE: argparse treats '%' in help text as a format specifier, so a bare
+    # %LOCALAPPDATA% here raises "badly formed help string" and takes down
+    # every command, not just this one. Escape it as '%%'.
+    sub.add_parser(
+        "init-config",
+        help="copy config.yaml into %%LOCALAPPDATA%% so an installed "
+             "scribe can be configured",
+    )
     sub.add_parser(
         "status", help="show active and unprocessed recordings"
     )
@@ -63,6 +71,25 @@ def main(argv: list[str] | None = None) -> int:
     # Secrets live in the environment (NFR-2); a .env file is a convenient way
     # to populate it. Real environment variables take precedence.
     load_env_file()
+
+    # Runs before config is loaded, since its whole job is creating one.
+    if args.command == "init-config":
+        import shutil
+
+        from .config import repo_config_path, user_config_path
+
+        target = user_config_path()
+        if target.exists():
+            print(f"Config already exists: {target}")
+            return 0
+        source = repo_config_path()
+        if not source.exists():
+            log.error("No template config.yaml found at %s", source)
+            return 1
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+        print(f"Created {target}\nEdit it to set your endpoint and vault path.")
+        return 0
 
     try:
         cfg = load_config(args.config)

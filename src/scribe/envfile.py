@@ -29,9 +29,26 @@ API_KEY_NAMES = (
 )
 
 
+def env_search_path() -> list[Path]:
+    """Where `.env` is looked for, in order of precedence.
+
+    Mirrors the config search path: once installed via pipx the repo root does
+    not exist, so the AppData copy is what an installed tool actually reads.
+    """
+    from .paths import app_data_dir
+
+    return [
+        Path.cwd() / ".env",
+        app_data_dir() / ".env",
+        Path(__file__).resolve().parents[2] / ".env",
+    ]
+
+
 def default_env_path() -> Path:
-    """`.env` in the project root, next to config.yaml."""
-    return Path(__file__).resolve().parents[2] / ".env"
+    for candidate in env_search_path():
+        if candidate.exists():
+            return candidate
+    return env_search_path()[0]
 
 
 def load_env_file(path: Path | str | None = None) -> list[str]:
@@ -40,8 +57,11 @@ def load_env_file(path: Path | str | None = None) -> list[str]:
     Real environment variables always win: an explicitly exported value should
     beat a stale line in a file.
     """
-    path = Path(path) if path else default_env_path()
-    if not path.exists():
+    if path:
+        path = Path(path)
+    else:
+        path = next((p for p in env_search_path() if p.exists()), None)
+    if path is None or not path.exists():
         return []
 
     loaded: list[str] = []

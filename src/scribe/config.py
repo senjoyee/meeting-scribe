@@ -40,16 +40,57 @@ class Config:
     source_path: Path | None = None
 
 
-def default_config_path() -> Path:
-    """config.yaml sits next to the project root (NFR-6: one file of truth)."""
+CONFIG_NAME = "config.yaml"
+
+
+def repo_config_path() -> Path:
+    """config.yaml at the project root, used when running from a checkout."""
     # src/scribe/config.py -> src/scribe -> src -> <repo root>
-    return Path(__file__).resolve().parents[2] / "config.yaml"
+    return Path(__file__).resolve().parents[2] / CONFIG_NAME
+
+
+def user_config_path() -> Path:
+    """%LOCALAPPDATA%\\MeetingScribe\\config.yaml.
+
+    This is where config lives once the tool is installed (pipx, or a frozen
+    exe), because the repo root does not exist then — the package sits in
+    site-packages and `parents[2]` would point somewhere meaningless.
+    """
+    from .paths import app_data_dir
+
+    return app_data_dir() / CONFIG_NAME
+
+
+def config_search_path() -> list[Path]:
+    """Where config.yaml is looked for, in order of precedence.
+
+    The user copy wins so an installed tool can be reconfigured without
+    touching the checkout, but a checkout still works with no setup at all.
+    """
+    return [user_config_path(), repo_config_path()]
+
+
+def default_config_path() -> Path:
+    """The config that would be loaded now, or where to create one."""
+    for candidate in config_search_path():
+        if candidate.exists():
+            return candidate
+    return user_config_path()
 
 
 def load_config(path: Path | str | None = None) -> Config:
-    path = Path(path) if path else default_config_path()
-    if not path.exists():
-        raise ConfigError(f"config.yaml not found at {path}")
+    if path:
+        path = Path(path)
+        if not path.exists():
+            raise ConfigError(f"config.yaml not found at {path}")
+    else:
+        path = next((p for p in config_search_path() if p.exists()), None)
+        if path is None:
+            searched = "\n  ".join(str(p) for p in config_search_path())
+            raise ConfigError(
+                f"No {CONFIG_NAME} found. Looked in:\n  {searched}\n"
+                "Run `scribe init-config` to create one."
+            )
 
     with path.open("r", encoding="utf-8") as fh:
         raw = yaml.safe_load(fh) or {}
