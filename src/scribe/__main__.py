@@ -48,6 +48,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     sub.add_parser("tray", help="run the system-tray app (hotkey + menu)")
+    sub.add_parser("costs", help="show transcription usage totals (NFR-5)")
     sub.add_parser(
         "status", help="show active and unprocessed recordings"
     )
@@ -90,6 +91,22 @@ def main(argv: list[str] | None = None) -> int:
         from .tray import run_tray
 
         return run_tray(cfg)
+
+    if args.command == "costs":
+        from .costlog import cost_log_path, summarise_costs
+
+        totals = summarise_costs()
+        if not totals["meetings"]:
+            print("No meetings processed yet.")
+            return 0
+        print(f"Meetings processed:      {totals['meetings']}")
+        print(f"Meeting time:            {totals['meeting_minutes']:.0f} min")
+        print(f"Billable audio:          {totals['billable_audio_minutes']:.0f} min")
+        print(f"Chat tokens:             {totals['chat_total_tokens']:,}")
+        print(f"\nPer-meeting detail: {cost_log_path()}")
+        print("Multiply billable minutes by your resource's per-minute audio "
+              "rate for the transcription cost.")
+        return 0
 
     if args.command == "status":
         from .orphans import find_orphans

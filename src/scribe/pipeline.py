@@ -17,6 +17,7 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
+from . import costlog
 from .chunker import Segment, build_segments
 from .config import Config
 from .merger import merge, to_transcript_lines, utterances_from_results
@@ -146,6 +147,20 @@ def process_session(session_dir: Path, cfg: Config) -> Path:
 
     _set_status(session_dir, manifest, "done")
     log.info("Note written: %s", note_path)
+
+    # NFR-5: one row per meeting so monthly spend is predictable.
+    costlog.record(
+        session_id=manifest.get("session_id", session_dir.name),
+        title=manifest.get("title"),
+        meeting_minutes=(
+            (stopped - started).total_seconds() / 60 if stopped else 0.0
+        ),
+        billable_audio_minutes=billable,
+        segments_uploaded=len([s for s in all_segments if not s.is_silent]),
+        segments_skipped=len([s for s in all_segments if s.is_silent]),
+        summary_blocks=summary.blocks,
+        usage=summary.usage,
+    )
 
     # -- 7. raw audio retention (FR-10) ----------------------------------
     # Only ever reached after the note exists: the spec is explicit that audio

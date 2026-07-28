@@ -69,7 +69,7 @@ def load_config(path: Path | str | None = None) -> Config:
     )
     _validate_capture(cap)
 
-    return Config(
+    cfg = Config(
         capture=cap,
         azure_openai=raw.get("azure_openai") or {},
         pipeline=raw.get("pipeline") or {},
@@ -77,6 +77,9 @@ def load_config(path: Path | str | None = None) -> Config:
         ui=raw.get("ui") or {},
         source_path=path,
     )
+    _validate_pipeline(cfg.pipeline)
+    _validate_ui(cfg.ui)
+    return cfg
 
 
 def _validate_capture(cap: CaptureConfig) -> None:
@@ -93,3 +96,72 @@ def _validate_capture(cap: CaptureConfig) -> None:
         raise ConfigError(
             "capture.min_free_disk_gb_stop must not exceed min_free_disk_gb_warn"
         )
+
+
+def _number(pipe: dict[str, Any], key: str, default: float) -> float:
+    """Read a numeric setting, defaulting only when it is absent or null.
+
+    Deliberately not `pipe.get(key, default) or default`: that treats 0 as
+    absent, so `parallel_uploads: 0` would be silently rewritten to 4 instead
+    of being reported as invalid. Silently ignoring what someone wrote in a
+    config file is worse than refusing to start.
+    """
+    value = pipe.get(key)
+    if value is None:
+        return float(default)
+    try:
+        return float(value)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"pipeline.{key} must be a number (got {value!r})") from exc
+
+
+def _validate_pipeline(pipe: dict[str, Any]) -> None:
+    """Catch typos at startup rather than 30 minutes into a meeting."""
+    minutes = _number(pipe, "segment_max_minutes", 10)
+    if not 0.05 <= minutes <= 60:
+        raise ConfigError(
+            f"pipeline.segment_max_minutes must be between 0.05 and 60 "
+            f"(got {minutes})"
+        )
+
+    max_mb = _number(pipe, "segment_max_mb", 20)
+    # Azure's audio endpoint rejects requests above 25 MB, so a larger value
+    # here would produce uploads that always fail.
+    if not 1 <= max_mb <= 24:
+        raise ConfigError(
+            f"pipeline.segment_max_mb must be between 1 and 24 - Azure rejects "
+            f"requests over 25 MB (got {max_mb})"
+        )
+
+    uploads = _number(pipe, "parallel_uploads", 4)
+    if not 1 <= uploads <= 16:
+        raise ConfigError(
+            f"pipeline.parallel_uploads must be between 1 and 16 (got {uploads})"
+        )
+
+    budget = _number(pipe, "summary_context_budget_tokens", 60000)
+    if budget < 1000:
+        raise ConfigError(
+            f"pipeline.summary_context_budget_tokens is implausibly low "
+            f"({budget:.0f}); every meeting would pay the map-reduce premium"
+        )
+
+    block = _number(pipe, "map_block_minutes", 30)
+    if not 1 <= block <= 120:
+        raise ConfigError(
+            f"pipeline.map_block_minutes must be between 1 and 120 (got {block})"
+        )
+
+
+def _validate_ui(ui: dict[str, Any]) -> None:
+    hotkey = ui.get("hotkey")
+    if not hotkey:
+        return
+    # Parsing here means a bad hotkey is reported on startup by every command,
+    # not only when the tray happens to run.
+    from .hotkey import HotkeyError, parse_hotkey
+
+    try:
+        parse_hotkey(str(hotkey))
+    except HotkeyError as exc:
+        raise ConfigError(f"ui.hotkey is invalid: {exc}") from exc
