@@ -5,7 +5,7 @@ Milestone status against `meeting-scribe-spec.md` §9.
 | Milestone | Status |
 |-----------|--------|
 | v0.1 — CLI proof of capture | **Done — verified on a real Teams call** |
-| v0.2 — Pipeline (chunker → transcribe → merge → Markdown) | Not started |
+| v0.2 — Pipeline (chunker → transcribe → merge → Markdown) | **Code complete; needs a real Azure endpoint + key to run** |
 | v0.3 — Summaries + note template | Not started |
 | v0.4 — Tray app | Not started |
 | v1.0 — Hardening + packaging | Not started |
@@ -105,6 +105,53 @@ whole spec — is now verified end to end.
 
 ---
 
+## v0.2 — what exists
+
+```
+chunker.py       regroup capture chunks into API-safe segments (§5.3)
+transcriber.py   Azure audio/transcriptions + retry + on-disk cache (§5.4)
+merger.py        interleave both streams into one timeline (§5.5)
+pipeline.py      orchestration, resume, cost logging
+```
+
+```bash
+python -m scribe check-azure
+```
+
+```bash
+python -m scribe process
+```
+
+`process` with no argument picks the most recent session. It is **idempotent**:
+each segment's result is cached on disk beside the audio, so re-running after a
+failure re-uploads only what did not succeed.
+
+### Chunker verified against the real 32-minute call
+
+10 segments, largest 14.6 MB (limit 20), ~7.7 minutes each. The 2-second
+sys/mic start offset was preserved end to end. `mic_seg_0001` — the opening 8
+minutes where the user had not yet spoken — was correctly detected as silent at
+peak RMS 8 and excluded, cutting billable audio from 64.3 to 56.4 minutes.
+
+### The silence floor was measured, not guessed
+
+Per-10-second RMS across the real call:
+
+| stream | noise floor | speech |
+|--------|-------------|--------|
+| `sys`  | 0–30 (idle padding) | 2400–5300 |
+| `mic`  | 6–8 (Intel array self-noise) | 555–5030 |
+
+Bimodal with a wide gap, so the floor sits at **50** — above the mic's own
+noise, an order of magnitude below the quietest real speech.
+
+A segment is skipped only when its **loudest second** falls below that floor,
+never its average. Judging by average would silently discard a ten-minute
+segment holding nine minutes of silence and one important sentence, and the
+loss would surface only as an unexplained hole in the transcript.
+
+---
+
 ## Deviations from the spec (all deliberate)
 
 1. **`config.yaml` had a duplicate `capture:` key (§6).** In YAML the second
@@ -120,7 +167,16 @@ whole spec — is now verified end to end.
    a long call; deriving offsets as `index × 60 s` would bake that drift in
    irrecoverably. Also added a `recording` status, which §8's orphan recovery
    needs in order to detect an in-progress session.
-4. **New dependency: `audioop-lts`.** `audioop` was removed from the stdlib in
+4. **The chunker uses `wave` + `audioop`, not `pydub` (§5.3).** The spec says
+   pydub is sufficient, and it is — but pydub shells out to an ffmpeg binary
+   for anything beyond plain WAV, and requiring an ffmpeg install on the
+   machine buys nothing here: capture already writes 16 kHz mono PCM, which
+   the stdlib handles directly. `pydub` was dropped from the dependencies as a
+   result.
+5. **New dependency: `requests`** for the Azure REST calls. Named as allowed in
+   CLAUDE.md ground rule 2; declared in `pyproject.toml` so a fresh install
+   works.
+6. **New dependency: `audioop-lts`.** `audioop` was removed from the stdlib in
    Python 3.13 (PEP 594). The shim restores it, and `pydub` — already an
    approved dependency — cannot import without it on 3.13+. Constrained to
    `python_version >= "3.13"`.

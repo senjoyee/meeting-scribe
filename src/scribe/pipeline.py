@@ -1,0 +1,166 @@
+"""Run a recorded session through the pipeline (spec §9, milestone v0.2).
+
+    chunk -> transcribe -> merge -> Markdown transcript
+
+Every stage is resumable (ground rule 4). Segments and their transcription
+results live on disk beside the raw audio, so re-running `scribe process` on a
+session that failed halfway re-uploads only what did not succeed. Raw audio is
+never deleted here — that is v0.3's `keep_audio` handling, and §5 is explicit
+that audio survives until transcription has succeeded.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from datetime import datetime
+from pathlib import Path
+
+from .chunker import Segment, build_segments
+from .config import Config
+from .merger import merge, to_transcript_lines, utterances_from_results
+from .session import MANIFEST_NAME, load_manifest
+from .transcriber import (
+    AzureConfig,
+    cache_path,
+    estimate_minutes,
+    transcribe_all,
+)
+
+log = logging.getLogger(__name__)
+
+STREAMS = ("sys", "mic")
+
+
+class PipelineError(Exception):
+    """The session cannot be processed."""
+
+
+def process_session(session_dir: Path, cfg: Config) -> Path:
+    """Process one session folder. Returns the transcript path."""
+    session_dir = Path(session_dir)
+    manifest_path = session_dir / MANIFEST_NAME
+    if not manifest_path.exists():
+        raise PipelineError(f"No {MANIFEST_NAME} in {session_dir}")
+
+    manifest = load_manifest(manifest_path)
+    status = manifest.get("status")
+    if status == "recording":
+        log.warning(
+            "Session status is 'recording' - it may still be in progress, or "
+            "was never stopped cleanly. Processing what is on disk."
+        )
+
+    pipe = cfg.pipeline or {}
+    az = AzureConfig.from_config(cfg)
+
+    # -- 1. chunk -------------------------------------------------------
+    segments_dir = session_dir / "segments"
+    all_segments: list[Segment] = []
+    for stream in STREAMS:
+        all_segments += build_segments(
+            session_dir,
+            manifest,
+            stream,
+            segments_dir,
+            max_minutes=float(pipe.get("segment_max_minutes", 10)),
+            max_mb=float(pipe.get("segment_max_mb", 20)),
+        )
+
+    if not all_segments:
+        raise PipelineError(f"No audio chunks found in {session_dir}")
+
+    billable = estimate_minutes(all_segments)
+    # NFR-5: log billable minutes so monthly spend stays predictable.
+    log.info("Prepared %d segment(s); %.1f billable minute(s) to transcribe",
+             len(all_segments), billable)
+
+    # -- 2. transcribe --------------------------------------------------
+    _set_status(session_dir, manifest, "transcribing")
+    results = transcribe_all(
+        all_segments, az, workers=int(pipe.get("parallel_uploads", 4))
+    )
+    if not results:
+        raise PipelineError(
+            "Nothing was transcribed - every segment was silent or failed."
+        )
+
+    # -- 3. merge -------------------------------------------------------
+    utterances = merge(utterances_from_results(all_segments, results))
+    if not utterances:
+        raise PipelineError("Transcription produced no usable text.")
+
+    # -- 4. write -------------------------------------------------------
+    out_path = write_transcript(session_dir, manifest, utterances, billable)
+    _set_status(session_dir, manifest, "transcribed")
+
+    done = sum(1 for s in all_segments if cache_path(s).exists())
+    log.info("Transcript written: %s", out_path)
+    log.info("%d/%d segment(s) transcribed, %.1f billable minute(s)",
+             done, len([s for s in all_segments if not s.is_silent]), billable)
+    return out_path
+
+
+def write_transcript(
+    session_dir: Path, manifest: dict, utterances, billable_minutes: float
+) -> Path:
+    """Write the v0.2 deliverable: a plain Markdown transcript.
+
+    The full note template (§7) with summary and action items is v0.3; this is
+    deliberately just the transcript so the milestone stays testable on its own.
+    """
+    started = manifest.get("started")
+    start_dt = datetime.fromisoformat(started) if started else datetime.now()
+    title = manifest.get("title") or "Meeting"
+
+    duration_min = 0.0
+    if manifest.get("stopped"):
+        duration_min = (
+            datetime.fromisoformat(manifest["stopped"]) - start_dt
+        ).total_seconds() / 60
+
+    lines = [
+        "---",
+        "type: meeting-transcript",
+        f"date: {start_dt.date().isoformat()}",
+        f"start: {start_dt.strftime('%H:%M')}",
+        f"duration_min: {duration_min:.0f}",
+        f"transcribed_minutes: {billable_minutes:.1f}",
+        "source: meeting-scribe",
+        "tags: [meeting, transcript]",
+        "---",
+        "",
+        f"# {title}",
+        "",
+        "## Transcript",
+        "",
+        *to_transcript_lines(utterances),
+        "",
+    ]
+
+    out_path = session_dir / "transcript.md"
+    tmp = out_path.with_suffix(".md.tmp")
+    tmp.write_text("\n".join(lines), encoding="utf-8")
+    os.replace(tmp, out_path)
+    return out_path
+
+
+def _set_status(session_dir: Path, manifest: dict, status: str) -> None:
+    """Update the manifest's status in place, atomically."""
+    import json
+
+    manifest["status"] = status
+    path = session_dir / MANIFEST_NAME
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(manifest, indent=2, ensure_ascii=False),
+                   encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def find_latest_session(raw_root: Path) -> Path | None:
+    """Most recent session folder, for `scribe process` with no argument."""
+    candidates = [
+        d for d in Path(raw_root).iterdir()
+        if d.is_dir() and (d / MANIFEST_NAME).exists()
+    ] if Path(raw_root).exists() else []
+    return max(candidates, key=lambda d: d.name) if candidates else None

@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from pathlib import Path
 
 from .config import ConfigError, load_config
 from .logging_setup import setup_logging
@@ -29,7 +30,20 @@ def build_parser() -> argparse.ArgumentParser:
     rec.add_argument("--title", help="meeting title (used for the note filename)")
 
     sub.add_parser("devices", help="show the loopback and microphone that would be used")
-    sub.add_parser("process", help="(v0.2) process a recorded session")
+
+    proc = sub.add_parser(
+        "process", help="transcribe a recorded session into a Markdown transcript"
+    )
+    proc.add_argument(
+        "folder", nargs="?",
+        help="session folder (default: the most recent recording)",
+    )
+
+    sub.add_parser(
+        "check-azure",
+        help="verify the Azure endpoint, deployment and API key without "
+             "uploading a meeting",
+    )
 
     return p
 
@@ -61,9 +75,36 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\nRaw audio and session.json are in:\n  {folder}")
         return 0
 
+    if args.command == "check-azure":
+        from .transcriber import AzureConfig, TranscriptionError, check_connectivity
+
+        try:
+            print(check_connectivity(AzureConfig.from_config(cfg)))
+        except TranscriptionError as exc:
+            log.error("%s", exc)
+            return 1
+        return 0
+
     if args.command == "process":
-        log.error("`process` arrives in v0.2 (spec section 9). v0.1 is capture only.")
-        return 2
+        from .paths import raw_dir
+        from .pipeline import PipelineError, find_latest_session, process_session
+        from .transcriber import TranscriptionError
+
+        folder = Path(args.folder) if args.folder else find_latest_session(raw_dir())
+        if folder is None:
+            log.error("No recorded sessions found in %s", raw_dir())
+            return 1
+        if not args.folder:
+            log.info("Processing most recent session: %s", folder.name)
+
+        try:
+            out = process_session(folder, cfg)
+        except (PipelineError, TranscriptionError) as exc:
+            log.error("%s", exc)
+            log.error("Raw audio is retained. Fix the problem and re-run to resume.")
+            return 1
+        print(f"\nTranscript:\n  {out}")
+        return 0
 
     return 2
 

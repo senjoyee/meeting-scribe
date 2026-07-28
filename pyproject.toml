@@ -10,9 +10,15 @@ requires-python = ">=3.11"
 dependencies = [
     "pyaudiowpatch>=0.2.12",  # PyAudio fork exposing WASAPI loopback devices
     "pyyaml>=6.0",
-    "pydub>=0.25",            # used from v0.2 (chunker); imports audioop
+    "requests>=2.31",         # Azure OpenAI REST calls (v0.2)
     # audioop was removed from the stdlib in Python 3.13 (PEP 594). This shim
-    # restores it, and is what pydub needs to import at all on 3.13+.
+    # restores it; we use ratecv/rms/tomono directly for resampling, downmix
+    # and silence detection.
+    #
+    # NOTE: the spec (§5.3) suggests pydub for the chunker. We do the work with
+    # `wave` + `audioop` from the stdlib instead, which is enough for 16 kHz
+    # mono PCM and avoids requiring an ffmpeg binary on the machine. See
+    # PROGRESS.md.
     "audioop-lts>=0.2; python_version >= '3.13'",
 ]
 
