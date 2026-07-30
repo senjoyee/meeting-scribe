@@ -139,22 +139,33 @@ What actually has to move, and how:
 On the new machine:
 
 ```bash
-git clone <your-remote> && cd meeting-scribe && pipx install .
+git clone https://github.com/senjoyee/meeting-scribe.git
+```
+
+```bash
+cd meeting-scribe && pipx install .
 ```
 
 ```bash
 scribe init-config
 ```
 
-Then edit the config for `output.folder` (the vault path will differ), create
-`.env` with your key, and run `scribe doctor` until everything is green.
+Then three things `git` deliberately will not do for you:
 
-**This repo has no git remote yet.** Until it does, "clone it on the new
-laptop" is not available — the whole history exists only on this machine.
-Adding one is the single most useful thing for portability. The repo contains
-no secrets (`.env` and `config.local.yaml` are gitignored, and `config.yaml`
-holds only an endpoint URL and paths), but a private repo is still the right
-default for anything work-adjacent.
+1. Create `.env` with your Azure key — it is gitignored on purpose, so it
+   travels by hand.
+2. Point `output.folder` at the vault on that machine.
+3. Run `scribe autostart --enable`.
+
+```bash
+scribe doctor --azure
+```
+
+Run that until everything is green. It tells you which of the above is still
+missing and what to type.
+
+Keeping the machines in sync afterwards is `git pull` plus
+`pipx install --force .`.
 
 ## Gotchas worth knowing
 

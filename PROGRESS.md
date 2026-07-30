@@ -332,13 +332,24 @@ enforces that contract. It also catches the specific mistake made on this
 machine: an endpoint URL pasted where the API key belongs. The key's value is
 never printed, only its length and which variable it came from.
 
-### Still missing for portability: a git remote
+### Portability: private git remote
 
-The repo has no remote, so the entire history exists only on this laptop.
-That is the real blocker for "switch machines", not tooling. The repo carries
-no secrets — `.env` and `config.local.yaml` are gitignored and `config.yaml`
-holds only an endpoint URL and paths — but a private remote is the right
-default for work-adjacent code. Not created: publishing is the user's call.
+`github.com/senjoyee/meeting-scribe`, **private**.
+
+Chosen over a PyInstaller single-file exe after weighing both. The exe would
+have been the harder path for a managed work laptop: an unsigned bundle that
+records audio and makes network calls is close to the heuristic profile
+antivirus flags, `--onefile` re-extracts to temp on every launch (bad for
+something starting at login), `pyaudiowpatch`'s native PortAudio DLL and
+`pystray`'s runtime backend selection are both classic bundling failure
+points, and `scribe init-config` would need `sys._MEIPASS` handling. It stays
+the right answer only if a future machine cannot have Python at all.
+
+History was audited before publishing: no `.env`, no credentials, no
+transcripts, no audio ever committed, and the remote was checked after the
+push to confirm `.env` is absent. `config.yaml` does carry the real Azure
+endpoint and local paths — harmless without the key, but identifying, which is
+why the repo is private rather than public.
 
 ---
 
