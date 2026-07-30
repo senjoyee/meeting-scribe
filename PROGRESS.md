@@ -297,6 +297,51 @@ them at a different `raw` root if both are going to stay.
 
 ---
 
+## v1.1 — autostart and portability
+
+Two gaps found in real use: the tray did not come back after a Windows
+restart, and there was no clean story for moving to another laptop.
+
+### Autostart
+
+```bash
+scribe autostart --enable
+```
+
+A shortcut in `%APPDATA%\...\Startup`, not an `HKCU\...\Run` registry entry.
+Both are user-level and need no admin rights, but the shortcut is an ordinary
+file — visible in Explorer, removable by deleting it. Reversibility beats
+elegance for something that runs at every login.
+
+**The subtlety that made this more than a one-liner:** `scribe.exe` is a
+console script, so autostarting it would leave a black console window open all
+day. `[project.gui-scripts]` builds `scribe-tray.exe` against `pythonw.exe`
+instead — no console. But under `pythonw`, **`sys.stderr` is `None`**, so
+`logging.StreamHandler` would crash on its first emit and kill the tray
+silently at login. `logging_setup` now attaches the console handler only when
+there is a console; the rotating file handler always runs and is the real
+record. Verified by launching `scribe-tray.exe` directly: ran under pythonw,
+no console, hotkey registered, and the log file still written.
+
+### `scribe doctor`
+
+Setting this tool up touches five independent things (Python, dependencies,
+config, a secret, audio devices) and each fails differently. Doctor checks all
+of them at once and every failure carries the command to fix it — a test
+enforces that contract. It also catches the specific mistake made on this
+machine: an endpoint URL pasted where the API key belongs. The key's value is
+never printed, only its length and which variable it came from.
+
+### Still missing for portability: a git remote
+
+The repo has no remote, so the entire history exists only on this laptop.
+That is the real blocker for "switch machines", not tooling. The repo carries
+no secrets — `.env` and `config.local.yaml` are gitignored and `config.yaml`
+holds only an endpoint URL and paths — but a private remote is the right
+default for work-adjacent code. Not created: publishing is the user's call.
+
+---
+
 ## v1.0 — hardening
 
 | Item (§9) | Status |

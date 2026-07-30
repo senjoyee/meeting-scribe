@@ -93,6 +93,69 @@ can start while the previous one is still transcribing.
 `process` is **resumable**. Each segment's transcription is cached beside the
 audio, so re-running after a failure re-uploads only what did not succeed.
 
+## Start it automatically at login
+
+```bash
+scribe autostart --enable
+```
+
+This drops a shortcut in your Startup folder pointing at `scribe-tray.exe` —
+a `gui-scripts` entry point linked against `pythonw.exe`, so it opens **no
+console window**. Check or undo it with:
+
+```bash
+scribe autostart
+```
+
+```bash
+scribe autostart --disable
+```
+
+It is one file in `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`,
+so deleting it by hand works too. No registry keys, no admin rights.
+
+## Moving to another laptop
+
+```bash
+scribe doctor
+```
+
+`doctor` is built for exactly this. It checks Python, dependencies, config
+discovery, the endpoint, the API key, the notes folder, audio devices, disk
+space and autostart — and every failure tells you what to type next. Add
+`--azure` to make a live credential call as well.
+
+What actually has to move, and how:
+
+| Thing | Where it lives | How it travels |
+|-------|----------------|----------------|
+| Code | this repo | git clone (needs a remote — see below) |
+| Config | `config.yaml` | in the repo; `scribe init-config` seeds a user copy |
+| **API key** | `.env` | **by hand** — gitignored on purpose, never committed |
+| Notes | your vault | Obsidian Sync, OneDrive, or its own git repo |
+| Recordings | `%LOCALAPPDATA%\MeetingScribe\raw` | usually leave behind |
+| Usage log | `%LOCALAPPDATA%\MeetingScribe\costs.csv` | copy if you want continuity |
+
+On the new machine:
+
+```bash
+git clone <your-remote> && cd meeting-scribe && pipx install .
+```
+
+```bash
+scribe init-config
+```
+
+Then edit the config for `output.folder` (the vault path will differ), create
+`.env` with your key, and run `scribe doctor` until everything is green.
+
+**This repo has no git remote yet.** Until it does, "clone it on the new
+laptop" is not available — the whole history exists only on this machine.
+Adding one is the single most useful thing for portability. The repo contains
+no secrets (`.env` and `config.local.yaml` are gitignored, and `config.yaml`
+holds only an endpoint URL and paths), but a private repo is still the right
+default for anything work-adjacent.
+
 ## Gotchas worth knowing
 
 - **Check `scribe devices` matches what you actually hear the call through** —

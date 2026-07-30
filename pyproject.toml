@@ -29,5 +29,11 @@ dependencies = [
 [project.scripts]
 scribe = "scribe.__main__:main"
 
+[project.gui-scripts]
+# Built against pythonw.exe, so launching it opens no console window. This is
+# what autostart points at -- a console script would leave a black window open
+# for as long as the tray runs.
+scribe-tray = "scribe.__main__:tray_main"
+
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -48,6 +48,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     sub.add_parser("tray", help="run the system-tray app (hotkey + menu)")
+
+    doc = sub.add_parser(
+        "doctor", help="check this machine is set up correctly (use on a new laptop)"
+    )
+    doc.add_argument(
+        "--azure", action="store_true",
+        help="also make a live call to verify credentials",
+    )
+
+    auto = sub.add_parser(
+        "autostart", help="start the tray automatically when Windows logs in"
+    )
+    auto_group = auto.add_mutually_exclusive_group()
+    auto_group.add_argument("--enable", action="store_true",
+                            help="create the Startup shortcut")
+    auto_group.add_argument("--disable", action="store_true",
+                            help="remove the Startup shortcut")
     sub.add_parser("costs", help="show transcription usage totals (NFR-5)")
     # NOTE: argparse treats '%' in help text as a format specifier, so a bare
     # %LOCALAPPDATA% here raises "badly formed help string" and takes down
@@ -71,6 +88,54 @@ def main(argv: list[str] | None = None) -> int:
     # Secrets live in the environment (NFR-2); a .env file is a convenient way
     # to populate it. Real environment variables take precedence.
     load_env_file()
+
+    # These run before config is loaded: doctor's whole job is diagnosing a
+    # broken config, and autostart does not need one at all.
+    if args.command == "doctor":
+        from .doctor import report, run_checks
+
+        # The checks probe devices and config, which log as they go. That
+        # chatter interleaved with the report makes it hard to read, so quieten
+        # everything except real problems unless -v was asked for.
+        if not args.verbose:
+            logging.getLogger().setLevel(logging.WARNING)
+        print("\nMeeting Scribe - checking this machine\n")
+        return report(run_checks(check_azure=args.azure))
+
+    if args.command == "autostart":
+        from .autostart import (
+            AutostartError,
+            disable,
+            enable,
+            is_enabled,
+            resolve_target,
+            shortcut_path,
+        )
+
+        try:
+            if args.enable:
+                path = enable()
+                print(f"Autostart enabled.\n  {path}")
+                target = resolve_target()
+                if not target.console_free:
+                    log.warning("This launcher opens a console window. "
+                                "Re-run `pip install -e .` to get scribe-tray.exe.")
+                return 0
+            if args.disable:
+                print("Autostart disabled." if disable()
+                      else "Autostart was not enabled.")
+                return 0
+        except AutostartError as exc:
+            log.error("%s", exc)
+            return 1
+
+        # No flag: report current state.
+        if is_enabled():
+            print(f"Autostart is ENABLED\n  {shortcut_path()}")
+        else:
+            print("Autostart is DISABLED\n  Enable with: scribe autostart --enable")
+        print(f"\nWould launch: {resolve_target().describe()}")
+        return 0
 
     # Runs before config is loaded, since its whole job is creating one.
     if args.command == "init-config":
@@ -192,6 +257,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     return 2
+
+
+def tray_main() -> int:
+    """Entry point for `scribe-tray.exe` (gui-scripts, no console window).
+
+    Autostart points here. There is no console, so sys.stderr is None and
+    logging_setup deliberately attaches only the file handler.
+    """
+    return main(["tray"])
 
 
 if __name__ == "__main__":
