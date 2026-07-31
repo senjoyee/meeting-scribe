@@ -11,6 +11,8 @@ Recording the loopback and the microphone separately is what gives speaker
 labels for free: everything on the loopback is **Others**, everything on the
 mic is **Me**. No diarisation service involved.
 
+**New machine? Start with [SETUP.md](SETUP.md)** — five steps, done.
+
 See `meeting-scribe-spec.md` for the full design and `PROGRESS.md` for build
 status and the decisions taken along the way.
 
