@@ -25,6 +25,13 @@ DISK_CHECK_INTERVAL_S = 600  # every 10 minutes, per spec §5.1a
 JOIN_TIMEOUT_S = 15
 _POLL_S = 1.0
 
+# Why a recording ended. The tray reads these to tell the user what happened
+# when the recording stops by itself (nobody pressed Stop).
+STOP_USER = "user stopped"
+STOP_LOW_DISK = "low disk space"
+STOP_DEVICES_LOST = "audio devices lost"
+STOP_ERROR = "internal error"
+
 
 class RecordingAborted(Exception):
     """Recording could not start, or had to stop for a hard reason."""
@@ -45,7 +52,8 @@ class RecordingSession:
         self.title = title
         self.session: Session | None = None
         self.error: BaseException | None = None
-        self.stop_reason = "user stopped"
+        self.stop_reason = STOP_USER
+        self._recorders: list = []
         self._stop_event = threading.Event()
         self._started_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -99,6 +107,21 @@ class RecordingSession:
         return self._thread is not None and self._thread.is_alive()
 
     @property
+    def has_started(self) -> bool:
+        """True once start() has launched the supervisor thread."""
+        return self._thread is not None
+
+    def dead_streams(self) -> list[str]:
+        """Names of capture threads that have died while recording goes on.
+
+        Empty once a stop has begun: at shutdown every thread exits on purpose
+        and that must not be reported as a failure.
+        """
+        if self._stop_event.is_set():
+            return []
+        return [r.stream_name for r in self._recorders if not r.is_alive()]
+
+    @property
     def session_dir(self) -> Path | None:
         return self.session.dir if self.session else None
 
@@ -118,6 +141,9 @@ class RecordingSession:
                 )
                 for r in recorders:
                     r.start()
+                # Publish only after every thread has started, otherwise
+                # dead_streams() would see a not-yet-started thread as dead.
+                self._recorders = recorders
                 self._started_event.set()
                 try:
                     self.stop_reason = _watch(recorders, self._stop_event, self.cfg)
@@ -141,6 +167,7 @@ class RecordingSession:
                         ctx.terminate()
         except BaseException as exc:  # noqa: BLE001 - surfaced to the caller
             self.error = exc
+            self.stop_reason = STOP_ERROR
             log.exception("Recording supervisor failed")
         finally:
             self._started_event.set()
@@ -168,7 +195,10 @@ def record(cfg: Config, title: str | None = None) -> Path:
 
 
 def _watch(recorders, stop_event: threading.Event, cfg: Config) -> str:
-    """Block until stopped, checking disk periodically."""
+    """Block until stopped, checking disk periodically.
+
+    Returns the stop reason (one of the STOP_* constants).
+    """
     cap = cfg.capture
     elapsed = 0.0
     while not stop_event.is_set():
@@ -178,7 +208,7 @@ def _watch(recorders, stop_event: threading.Event, cfg: Config) -> str:
 
         if all(not r.is_alive() for r in recorders):
             log.error("Both capture streams have stopped")
-            return "both streams failed"
+            return STOP_DEVICES_LOST
 
         if elapsed % DISK_CHECK_INTERVAL_S < _POLL_S:
             state, free = check_disk(raw_dir(), cap.min_free_disk_gb_warn,
@@ -186,10 +216,10 @@ def _watch(recorders, stop_event: threading.Event, cfg: Config) -> str:
             if state is DiskState.STOP:
                 log.error("Disk critically low (%.1f GB) - stopping cleanly", free)
                 stop_event.set()
-                return "disk full"
+                return STOP_LOW_DISK
             if state is DiskState.WARN:
                 log.warning("Disk low: %.1f GB free", free)
-    return "user stopped"
+    return STOP_USER
 
 
 def _report(session: Session, started, stopped, reason: str, failed,

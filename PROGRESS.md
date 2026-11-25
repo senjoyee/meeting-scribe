@@ -593,3 +593,19 @@ the newest unfinished, stale, unlocked session, or None; `scribe process` then
 says so and exits 1, and refuses an explicit folder that still looks like it is
 recording. Atomic temp files now include pid and thread id everywhere. Tests:
 `tests/test_concurrency.py`.
+
+**The tray notices when a recording dies on its own.** The tray only redrew
+its icon on clicks and job events, but the recorder can stop by itself (disk
+nearly full, both audio devices gone). The icon then stayed red, nothing was
+processed, and the next Stop press started a NEW recording. Now a watchdog
+thread in `TrayApp` runs `_watchdog_tick()` every 3 seconds
+(`WATCHDOG_INTERVAL_S`; stopped on Quit). If the recording ended by itself it
+takes ownership under the lock by setting `_stopping` (the same flag a user
+Stop uses, so a simultaneous Stop is ignored), clears `recording`, toasts why
+and processes the folder. A Stop/Start press in the gap before the next tick
+collects the dead session first instead of overwriting it. If only one stream
+dies (e.g. system audio) it toasts one warning per stream per recording and
+keeps recording. `RecordingSession` gained `STOP_*` reason constants (also
+logged), `has_started`, and `dead_streams()`; a crashed supervisor now reports
+`stop_reason` "internal error". The CLI `scribe record` is unchanged. Tests:
+`tests/test_tray_watchdog.py`.

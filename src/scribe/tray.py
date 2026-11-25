@@ -39,6 +39,17 @@ log = logging.getLogger(__name__)
 APP_NAME = "Meeting Scribe"
 ICON_SIZE = 64
 
+# How often the watchdog checks that the recording is still healthy. A module
+# constant so it is easy to find; tests call _watchdog_tick() directly instead
+# of waiting for it.
+WATCHDOG_INTERVAL_S = 3.0
+
+# Friendly names for the two capture streams, used in warning toasts.
+_STREAM_LABELS = {
+    "sys": "system audio (Others)",
+    "mic": "microphone (You)",
+}
+
 
 class State(Enum):
     """Tray states (FR-8)."""
@@ -104,6 +115,13 @@ class TrayApp:
         self._stopping = False
         self._error = False
         self._lock = threading.Lock()
+        # Watchdog (see _watchdog_tick). The Event doubles as the stop signal
+        # and the sleep timer, so Quit wakes the thread at once.
+        self._watchdog_stop = threading.Event()
+        self._watchdog_thread: threading.Thread | None = None
+        # Streams we have already warned about for the CURRENT recording, so
+        # the 3-second tick toasts once, not forever. Guarded by self._lock.
+        self._warned_streams: set[str] = set()
         self._icon = pystray.Icon(
             "meeting-scribe", make_icon(State.IDLE), _TOOLTIPS[State.IDLE],
             menu=self._build_menu(),
@@ -177,10 +195,19 @@ class TrayApp:
             if self._is_recording():
                 self._stopping = True
                 threading.Thread(target=self._stop_and_process, daemon=True).start()
+            elif self._ended_by_itself():
+                # The recording died on its own and the watchdog has not
+                # collected it yet. Starting a new one now would overwrite
+                # self.recording and orphan that audio, so collect it first.
+                self._stopping = True
+                threading.Thread(
+                    target=self._finish_self_stopped, daemon=True
+                ).start()
             else:
                 self._start()
 
     def _start(self) -> None:
+        self._warned_streams = set()
         try:
             self.recording = RecordingSession(self.cfg, title=None)
             folder = self.recording.start()
@@ -216,6 +243,89 @@ class TrayApp:
             return
         self._notify("Recording stopped. Processing...")
         self._process(folder)
+
+    # -- watchdog ----------------------------------------------------------
+
+    def _ended_by_itself(self) -> bool:
+        """True if a recording was started and its supervisor has since ended.
+
+        Caller must hold self._lock. A session whose start() failed never ran
+        a supervisor (has_started is False), so it is not counted.
+        """
+        rec = self.recording
+        return rec is not None and rec.has_started and not rec.is_recording
+
+    def _watchdog_loop(self) -> None:
+        while not self._watchdog_stop.wait(WATCHDOG_INTERVAL_S):
+            try:
+                self._watchdog_tick()
+            except Exception:  # noqa: BLE001 - a watchdog must never die
+                log.exception("Watchdog check failed")
+
+    def _watchdog_tick(self) -> None:
+        """One health check. The tray only recalculates its state on user
+        actions, but the recording can end by itself (disk full, devices
+        gone) or lose one stream. Without this the icon stays red, nothing is
+        processed, and the next Stop press would start a NEW recording.
+        """
+        finish = False
+        warnings: list[str] = []
+        with self._lock:
+            rec = self.recording
+            # While _stopping, a user Stop (or an earlier tick) already owns
+            # the session: do nothing, or it would be handled twice.
+            if rec is not None and not self._stopping:
+                if self._ended_by_itself():
+                    # Take ownership under the lock, exactly like a user Stop.
+                    self._stopping = True
+                    finish = True
+                elif rec.has_started:
+                    for name in rec.dead_streams():
+                        if name not in self._warned_streams:
+                            self._warned_streams.add(name)
+                            warnings.append(name)
+        if finish:
+            self._finish_self_stopped()
+        for name in warnings:
+            label = _STREAM_LABELS.get(name, name)
+            others = [n for n in _STREAM_LABELS if n != name]
+            still = (f" Your {_STREAM_LABELS[others[0]]} is still recording."
+                     if others else "")
+            log.warning("Capture stream '%s' died during recording", name)
+            self._notify(f"Warning: {label} stopped recording.{still}",
+                         "Recording problem")
+        self._refresh()
+
+    def _finish_self_stopped(self) -> None:
+        """Collect a recording that stopped without a user Stop, then process
+        it. The caller has already set self._stopping (ownership)."""
+        recording = self.recording
+        folder = None
+        reason = "unknown reason"
+        try:
+            if recording is not None:
+                reason = recording.stop_reason
+                # Safe after the supervisor ended: stop() just sets an event
+                # that is already set and joins a finished thread.
+                folder = recording.stop()
+        except Exception:  # noqa: BLE001
+            log.exception("Could not finalise the self-stopped recording")
+        finally:
+            with self._lock:
+                self.recording = None
+                self._stopping = False
+        log.warning("Recording stopped by itself: %s", reason)
+        self._refresh()
+        if folder is None:
+            self._notify(f"Recording stopped by itself: {reason}.",
+                         "Recording stopped")
+            return
+        self._notify(
+            f"Recording stopped by itself: {reason}.\nProcessing what was captured...",
+            "Recording stopped",
+        )
+        # _process can run for minutes; keep the watchdog free.
+        threading.Thread(target=self._process, args=(folder,), daemon=True).start()
 
     def _on_process_last(self, *_args) -> None:
         orphans = find_orphans(raw_dir())
@@ -300,6 +410,7 @@ class TrayApp:
     # -- quit -------------------------------------------------------------
 
     def _on_quit(self, *_args) -> None:
+        self._watchdog_stop.set()
         if self._is_recording():
             # Never drop a recording silently on quit.
             self._notify("Stopping the recording before quitting...")
@@ -358,6 +469,11 @@ class TrayApp:
         except HotkeyError as exc:
             log.warning("Hotkey disabled: %s", exc)
             self._hotkey = None
+
+        self._watchdog_thread = threading.Thread(
+            target=self._watchdog_loop, name="tray-watchdog", daemon=True
+        )
+        self._watchdog_thread.start()
 
         log.info("Tray running. Hotkey: %s. Right-click the icon for the menu.",
                  spec)
