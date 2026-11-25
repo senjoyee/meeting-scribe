@@ -94,6 +94,14 @@ class TrayApp:
         # next meeting. They touch different session folders and different
         # resources, so there is no reason to serialise them.
         self._jobs = 0
+        # Session folders being processed right now. Stops the same recording
+        # being processed twice (e.g. 'Process last recording' clicked while
+        # it is already running). Guarded by self._lock.
+        self._in_flight: set[Path] = set()
+        # True from the moment Stop is pressed until recording.stop() returns
+        # (up to ~1s). Without it a second press in that window would start a
+        # second stop+process of the same session, or a new recording.
+        self._stopping = False
         self._error = False
         self._lock = threading.Lock()
         self._icon = pystray.Icon(
@@ -163,7 +171,11 @@ class TrayApp:
         # Double-start is idempotent (§8): a second trigger is ignored.
         # Deliberately NOT blocked while processing -- see __init__.
         with self._lock:
+            if self._stopping:
+                log.info("Toggle ignored: a recording is still being stopped")
+                return
             if self._is_recording():
+                self._stopping = True
                 threading.Thread(target=self._stop_and_process, daemon=True).start()
             else:
                 self._start()
@@ -193,8 +205,12 @@ class TrayApp:
         recording = self.recording
         if recording is None:
             return
-        folder = recording.stop()
-        self.recording = None
+        try:
+            folder = recording.stop()
+            self.recording = None
+        finally:
+            with self._lock:
+                self._stopping = False
         if folder is None:
             self._refresh()
             return
@@ -203,7 +219,14 @@ class TrayApp:
 
     def _on_process_last(self, *_args) -> None:
         orphans = find_orphans(raw_dir())
-        pending = [o for o in orphans if not o.looks_active]
+        # find_orphans already leaves out sessions locked by a running job
+        # (even in another program); also skip ones this tray has in flight.
+        with self._lock:
+            busy = set(self._in_flight)
+        pending = [
+            o for o in orphans
+            if not o.looks_active and o.path.resolve() not in busy
+        ]
         if not pending:
             self._notify("No unprocessed recordings found.")
             return
@@ -214,8 +237,15 @@ class TrayApp:
     def _process(self, folder: Path) -> None:
         """Process one session. Safe to run while a recording is in progress,
         and safe to run several at once for back-to-back meetings."""
+        key = Path(folder).resolve()
         with self._lock:
-            self._jobs += 1
+            duplicate = key in self._in_flight
+            if not duplicate:
+                self._in_flight.add(key)
+                self._jobs += 1
+        if duplicate:
+            self._notify("Already processing that recording.")
+            return
         self._refresh()
         try:
             result = process_session(folder, self.cfg)
@@ -239,6 +269,7 @@ class TrayApp:
                 )
         finally:
             with self._lock:
+                self._in_flight.discard(key)
                 self._jobs -= 1
             self._refresh()
 

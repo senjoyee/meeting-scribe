@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import re
 from datetime import datetime
 from pathlib import Path
@@ -132,7 +133,7 @@ def write_note(
         path = folder / f"{stem} ({n}){suffix}"
         log.info("A note of that name exists; writing %s", path.name)
 
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = path.with_suffix(f"{path.suffix}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(content, encoding="utf-8")
     os.replace(tmp, path)
     return path

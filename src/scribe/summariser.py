@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -284,7 +285,7 @@ def summarise(
         _accumulate(total_usage, usage)
         body = f"### Part {i} ({rng})\n\n{text}"
         # Cache before continuing: a failure later must not re-bill this block.
-        tmp = cache.with_suffix(".md.tmp")
+        tmp = cache.with_suffix(f".md.{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(body, encoding="utf-8")
         os.replace(tmp, cache)
         block_summaries.append(body)

@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from .proclock import is_locked
 from .session import MANIFEST_NAME, load_manifest
 
 log = logging.getLogger(__name__)
@@ -49,6 +50,8 @@ class Orphan:
     started: datetime | None
     chunk_count: int
     last_write: datetime | None
+    # True while a job is processing this session right now.
+    processing: bool = False
 
     @property
     def is_stale(self) -> bool:
@@ -66,7 +69,8 @@ class Orphan:
     def label(self) -> str:
         when = self.started.strftime("%d %b %H:%M") if self.started else self.session_id
         name = self.title or "Untitled"
-        return f"{when} - {name} ({self.chunk_count} chunks, {self.status})"
+        status = "processing now" if self.processing else self.status
+        return f"{when} - {name} ({self.chunk_count} chunks, {status})"
 
 
 def _last_write(folder: Path) -> datetime | None:
@@ -81,8 +85,13 @@ def _last_write(folder: Path) -> datetime | None:
     return datetime.fromtimestamp(max(times), tz=timezone.utc)
 
 
-def find_orphans(raw_root: Path) -> list[Orphan]:
-    """All sessions with unfinished work, newest first."""
+def find_orphans(raw_root: Path, include_locked: bool = False) -> list[Orphan]:
+    """All sessions with unfinished work, newest first.
+
+    A session another job is processing right now is left out (offering it
+    again would start a second, conflicting job). `scribe status` passes
+    include_locked=True to show those as "processing now".
+    """
     raw_root = Path(raw_root)
     if not raw_root.exists():
         return []
@@ -105,6 +114,10 @@ def find_orphans(raw_root: Path) -> list[Orphan]:
             # Nothing to recover; an empty shell of a session.
             continue
 
+        processing = is_locked(folder)
+        if processing and not include_locked:
+            continue
+
         started = manifest.get("started")
         found.append(
             Orphan(
@@ -115,6 +128,7 @@ def find_orphans(raw_root: Path) -> list[Orphan]:
                 started=datetime.fromisoformat(started) if started else None,
                 chunk_count=sum((manifest.get("chunks") or {}).values()),
                 last_write=_last_write(folder),
+                processing=processing,
             )
         )
     return found

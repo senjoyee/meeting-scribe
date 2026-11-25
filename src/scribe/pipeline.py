@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import threading
 from datetime import datetime
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,6 +27,8 @@ from .chunker import Segment, build_segments
 from .config import Config
 from .merger import merge, to_transcript_lines, utterances_from_results
 from .note_writer import build_note, note_filename, write_note
+from .orphans import Orphan, _last_write, find_orphans
+from .proclock import SessionBusy, session_lock
 from .session import MANIFEST_NAME, load_manifest
 from .summariser import summarise
 from .transcriber import (
@@ -70,6 +73,19 @@ def process_session(session_dir: Path, cfg: Config) -> ProcessResult:
     if not manifest_path.exists():
         raise PipelineError(f"No {MANIFEST_NAME} in {session_dir}")
 
+    # One job per session at a time. Without this, the tray and a terminal (or
+    # a double-clicked Stop) could write the same cache and note files at once.
+    try:
+        with session_lock(session_dir):
+            return _process_locked(session_dir, cfg, manifest_path)
+    except SessionBusy as exc:
+        raise PipelineError(str(exc)) from exc
+
+
+def _process_locked(
+    session_dir: Path, cfg: Config, manifest_path: Path
+) -> ProcessResult:
+    """The real work of `process_session`; the caller holds the session lock."""
     manifest = load_manifest(manifest_path)
 
     # Another implementation of this project (C:\GenAI\meeting-scribe-02)
@@ -241,6 +257,15 @@ def _handle_audio_retention(session_dir: Path, out: dict) -> None:
              "summaries and session.json are kept.", removed)
 
 
+def _tmp_suffix(ext: str = "") -> str:
+    """A temp-file suffix unique to this process AND thread.
+
+    Two threads in the tray share one pid, so the pid alone is not enough to
+    keep their temp files apart.
+    """
+    return f"{ext}.{os.getpid()}.{threading.get_ident()}.tmp"
+
+
 def write_transcript(
     session_dir: Path, manifest: dict, utterances, billable_minutes: float
 ) -> Path:
@@ -279,7 +304,7 @@ def write_transcript(
     ]
 
     out_path = session_dir / "transcript.md"
-    tmp = out_path.with_suffix(".md.tmp")
+    tmp = out_path.with_suffix(_tmp_suffix(".md"))
     tmp.write_text("\n".join(lines), encoding="utf-8")
     os.replace(tmp, out_path)
     return out_path
@@ -291,16 +316,41 @@ def _set_status(session_dir: Path, manifest: dict, status: str) -> None:
 
     manifest["status"] = status
     path = session_dir / MANIFEST_NAME
-    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    tmp = path.with_suffix(_tmp_suffix())
     tmp.write_text(json.dumps(manifest, indent=2, ensure_ascii=False),
                    encoding="utf-8")
     os.replace(tmp, path)
 
 
 def find_latest_session(raw_root: Path) -> Path | None:
-    """Most recent session folder, for `scribe process` with no argument."""
-    candidates = [
-        d for d in Path(raw_root).iterdir()
-        if d.is_dir() and (d / MANIFEST_NAME).exists()
-    ] if Path(raw_root).exists() else []
-    return max(candidates, key=lambda d: d.name) if candidates else None
+    """Newest session that still needs processing, for `scribe process`.
+
+    Skips finished sessions, ones still recording (recent writes) and ones
+    another job is processing right now. Returns None if nothing qualifies;
+    pass a folder explicitly to reprocess a finished session.
+    """
+    for orphan in find_orphans(Path(raw_root)):  # newest first, locked excluded
+        if not orphan.looks_active:
+            return orphan.path
+    return None
+
+
+def session_looks_active(session_dir: Path) -> bool:
+    """True if this folder is a recording that is still being written."""
+    session_dir = Path(session_dir)
+    manifest_path = session_dir / MANIFEST_NAME
+    if not manifest_path.exists():
+        return False
+    try:
+        manifest = load_manifest(manifest_path)
+    except (ValueError, OSError):
+        return False
+    return Orphan(
+        path=session_dir,
+        session_id=manifest.get("session_id", session_dir.name),
+        status=manifest.get("status", ""),
+        title=None,
+        started=None,
+        chunk_count=0,
+        last_write=_last_write(session_dir),
+    ).looks_active

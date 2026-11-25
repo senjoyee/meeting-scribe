@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import random
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -158,7 +159,7 @@ def transcribe_segment(
         result = response.json()
         # Write the cache before returning: a crash after this point must not
         # cost a paid upload.
-        tmp = cached.with_suffix(".json.tmp")
+        tmp = cached.with_suffix(f".json.{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, cached)
         log.info("%s: transcribed (%.1fs audio)", segment.name, segment.duration_s)

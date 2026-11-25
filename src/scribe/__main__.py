@@ -204,13 +204,22 @@ def main(argv: list[str] | None = None) -> int:
         from .orphans import find_orphans
         from .paths import raw_dir
 
-        orphans = find_orphans(raw_dir())
+        # include_locked: show sessions being processed right now, labelled so.
+        orphans = find_orphans(raw_dir(), include_locked=True)
         if not orphans:
             print("No active or unprocessed recordings.")
             return 0
 
-        active = [o for o in orphans if o.looks_active]
-        pending = [o for o in orphans if not o.looks_active]
+        busy = [o for o in orphans if o.processing]
+        active = [o for o in orphans if o.looks_active and not o.processing]
+        pending = [
+            o for o in orphans if not o.looks_active and not o.processing
+        ]
+        if busy:
+            print("PROCESSING NOW (another job is working on these):")
+            for o in busy:
+                print(f"  {o.label}")
+            print()
         if active:
             print("RECORDING NOW (a scribe process is still writing chunks):")
             for o in active:
@@ -236,16 +245,28 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "process":
         from .paths import raw_dir
-        from .pipeline import PipelineError, find_latest_session, process_session
+        from .pipeline import (
+            PipelineError,
+            find_latest_session,
+            process_session,
+            session_looks_active,
+        )
         from .summariser import SummaryError
         from .transcriber import TranscriptionError
 
         folder = Path(args.folder) if args.folder else find_latest_session(raw_dir())
         if folder is None:
-            log.error("No recorded sessions found in %s", raw_dir())
+            print("No unprocessed recordings. To reprocess a specific one, "
+                  "pass its folder.")
             return 1
-        if not args.folder:
-            log.info("Processing most recent session: %s", folder.name)
+        if args.folder:
+            if session_looks_active(folder):
+                print(f"{folder.name} looks like it is still recording "
+                      "(files were written in the last few minutes). "
+                      "Stop the recording first, then process it.")
+                return 1
+        else:
+            log.info("Processing most recent unprocessed session: %s", folder.name)
 
         try:
             result = process_session(folder, cfg)

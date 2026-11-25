@@ -122,9 +122,10 @@ python -m scribe check-azure
 python -m scribe process
 ```
 
-`process` with no argument picks the most recent session. It is **idempotent**:
+`process` with no argument picks the newest unfinished, not-recording, not-locked session. It is **resumable**:
 each segment's result is cached on disk beside the audio, so re-running after a
-failure re-uploads only what did not succeed.
+failure re-uploads only what did not succeed. It is NOT safe to run twice at once:
+a per-session lock refuses the second job (see Audit fixes).
 
 ### Chunker verified against the real 32-minute call
 
@@ -577,3 +578,18 @@ so the tray and `scribe status` offer a retry. The note path is saved in
 "(2)" copy. `process_session` now returns a `ProcessResult` (note path, failed
 and total segment counts, `.complete`); the tray toasts "incomplete" and
 `scribe process` exits with code 2 in that case. Tests: `tests/test_pipeline.py`.
+
+**One session, one job.** The same session could be processed by two jobs at
+once (tray "Process last recording" while it was already running, a double
+Stop, or `scribe process` picking a finished or still-recording folder), and
+their temp files could collide. Now `process_session` takes a lock on
+`<session>/processing.lock` (`msvcrt.locking`, new `src/scribe/proclock.py`;
+Windows frees it if the program dies, so it cannot stick) plus an in-process set
+for threads. A second job gets `PipelineError("... already being processed")`.
+`find_orphans` leaves locked sessions out (`scribe status` shows them as
+"processing now"). The tray tracks in-flight folders and ignores a Stop/Start
+press while a stop is in progress (`_stopping`). `find_latest_session` returns
+the newest unfinished, stale, unlocked session, or None; `scribe process` then
+says so and exits 1, and refuses an explicit folder that still looks like it is
+recording. Atomic temp files now include pid and thread id everywhere. Tests:
+`tests/test_concurrency.py`.
