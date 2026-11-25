@@ -26,9 +26,11 @@ from . import costlog
 from .chunker import Segment, build_segments
 from .config import Config
 from .merger import merge, to_transcript_lines, utterances_from_results
-from .note_writer import build_note, note_filename, write_note
+from .note_writer import (
+    build_note, content_sha256, note_filename, reusable_note, write_note,
+)
 from .orphans import Orphan, _last_write, find_orphans
-from .proclock import SessionBusy, session_lock
+from .proclock import LOCK_NAME, SessionBusy, session_lock
 from .session import MANIFEST_NAME, load_manifest
 from .summariser import summarise
 from .transcriber import (
@@ -77,9 +79,18 @@ def process_session(session_dir: Path, cfg: Config) -> ProcessResult:
     # a double-clicked Stop) could write the same cache and note files at once.
     try:
         with session_lock(session_dir):
-            return _process_locked(session_dir, cfg, manifest_path)
+            result = _process_locked(session_dir, cfg, manifest_path)
     except SessionBusy as exc:
         raise PipelineError(str(exc)) from exc
+
+    # -- 7. raw audio retention (FR-10) ----------------------------------
+    # Done here, AFTER the lock is released: the lock holds an open handle on
+    # processing.lock inside the session folder, and Windows refuses to move
+    # a folder that contains an open file (WinError 32). Only a complete run
+    # gets here with audio to handle; a partial run must keep its audio.
+    if result.complete:
+        _handle_audio_retention(session_dir, cfg.output or {})
+    return result
 
 
 def _process_locked(
@@ -195,13 +206,20 @@ def _process_locked(
     )
     # On a retry, replace the note from the earlier run rather than leaving a
     # near-duplicate "(2)" file beside it.
-    previous = manifest.get("note_path")
+    # Only if it is still exactly what we wrote: never clobber user edits.
+    previous = reusable_note(
+        Path(folder), manifest.get("note_path"), manifest.get("note_sha256")
+    )
     note_path = write_note(
         Path(folder), note_filename(started, manifest.get("title")), note,
-        overwrite=Path(previous) if previous else None,
+        overwrite=previous,
     )
-    manifest["note_path"] = str(note_path)
     log.info("Note written: %s", note_path)
+    # Save the path and hash right away, so a crash before the next status
+    # write cannot make a retry create a duplicate note.
+    manifest["note_path"] = str(note_path)
+    manifest["note_sha256"] = content_sha256(note)
+    _set_status(session_dir, manifest, manifest.get("status") or "summarising")
 
     if failed:
         # Not "done": that status hides the session from the retry list, and
@@ -226,16 +244,21 @@ def _process_locked(
         usage=summary.usage,
     )
 
-    # -- 7. raw audio retention (FR-10) ----------------------------------
-    # Only ever reached after the note exists: the spec is explicit that audio
-    # survives until transcription has succeeded.
-    _handle_audio_retention(session_dir, out)
-
     return ProcessResult(note_path, 0, len(to_do))
 
 
 def _handle_audio_retention(session_dir: Path, out: dict) -> None:
-    """Delete or archive raw audio per config (FR-10)."""
+    """Delete or archive raw audio per config (FR-10).
+
+    Only call this once the session lock is released and the note exists: the
+    spec is explicit that audio survives until transcription has succeeded.
+    """
+    # The lock file is just a marker; nobody holds it any more. Remove it so
+    # it is not left behind in the archive (or blocking a folder move).
+    try:
+        (session_dir / LOCK_NAME).unlink(missing_ok=True)
+    except OSError:
+        log.debug("Could not remove %s", LOCK_NAME)
     if out.get("keep_audio", False):
         archive = str(out.get("archive_folder") or "").strip()
         if not archive:

@@ -256,3 +256,68 @@ def test_failed_segment_counting_uses_validity_not_existence(
 
     assert (result.failed_segments, result.total_segments) == (1, 2)
     assert status_of(session) == "partial"
+
+
+# -- review fixes: archive under the lock, user edits, early note_path -------
+
+def test_archive_folder_moves_the_session_without_error(tmp_path, env):
+    session = make_session(tmp_path)
+    archive = tmp_path / "archive"
+    cfg = make_cfg(tmp_path, keep_audio=True)
+    cfg.output["archive_folder"] = str(archive)
+
+    result = process_session(session, cfg)
+
+    assert result.complete
+    target = archive / session.name
+    assert target.is_dir()
+    assert (target / "session.json").exists()
+    assert not session.exists()
+    assert not (target / "processing.lock").exists()
+    assert wavs(target)  # audio kept, just relocated
+
+
+def test_partial_run_is_not_archived(tmp_path, env):
+    session = make_session(tmp_path)
+    cfg = make_cfg(tmp_path, keep_audio=True)
+    cfg.output["archive_folder"] = str(tmp_path / "archive")
+    env.add("mic_seg_0001.wav")
+    result = process_session(session, cfg)
+    assert not result.complete
+    assert session.exists()
+    assert not (tmp_path / "archive").exists()
+
+
+def test_edited_note_survives_a_retry(tmp_path, env):
+    session = make_session(tmp_path)
+    cfg = make_cfg(tmp_path, keep_audio=False)
+    env.add("mic_seg_0001.wav")
+    first = process_session(session, cfg)
+    first.note_path.write_text("MY EDITS", encoding="utf-8")
+
+    env.clear()
+    second = process_session(session, cfg)
+
+    assert second.note_path != first.note_path
+    assert first.note_path.read_text(encoding="utf-8") == "MY EDITS"
+    assert len(list((tmp_path / "vault").glob("*.md"))) == 2
+
+
+def test_note_path_and_hash_saved_before_status_done(tmp_path, env, monkeypatch):
+    """A crash right after the note is written must not lose its path."""
+    session = make_session(tmp_path)
+    cfg = make_cfg(tmp_path, keep_audio=False)
+
+    import scribe.pipeline as pl
+    real = pl._set_status
+    def flaky(sd, manifest, status):
+        if status == "done":
+            raise RuntimeError("crash before done")
+        real(sd, manifest, status)
+
+    monkeypatch.setattr(pl, "_set_status", flaky)
+    with pytest.raises(RuntimeError):
+        process_session(session, cfg)
+    saved = json.loads((session / "session.json").read_text(encoding="utf-8"))
+    assert saved["note_path"]
+    assert saved["note_sha256"]

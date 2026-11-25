@@ -43,6 +43,9 @@ class FakeIcon:
     def update_menu(self):
         pass
 
+    def stop(self):
+        pass
+
 
 def make_app():
     """A TrayApp without pystray: skip __init__, set only what is used."""
@@ -227,3 +230,45 @@ def test_dead_streams_ignored_once_stopping():
     assert rs.dead_streams() == ["sys"]
     rs._stop_event.set()
     assert rs.dead_streams() == []
+
+
+def test_quit_collects_a_recording_that_ended_by_itself():
+    app = make_app()
+    app._hotkey = None
+    app._refresh = lambda: None
+    rec = FakeRecording()
+    rec.is_recording = False
+    app.recording = rec
+
+    app._on_quit()
+
+    assert app.processed_event.wait(2)
+    assert app.processed == [rec.folder]
+    assert rec.stop_calls == 1
+
+
+def test_quit_stops_a_live_recording_once():
+    app = make_app()
+    app._hotkey = None
+    app._refresh = lambda: None
+    rec = FakeRecording()
+    app.recording = rec
+
+    app._on_quit()
+
+    assert app.processed == [rec.folder]
+    assert rec.stop_calls == 1
+
+
+def test_quit_during_a_user_stop_does_not_stop_again():
+    app = make_app()
+    app._hotkey = None
+    app._refresh = lambda: None
+    rec = FakeRecording()
+    app.recording = rec
+    app._stopping = True  # a user Stop is already in flight
+
+    app._on_quit()
+
+    assert rec.stop_calls == 0
+    assert app.processed == []

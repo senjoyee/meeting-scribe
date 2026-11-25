@@ -627,3 +627,14 @@ legacy blocks are re-summarised (cheap, and they demonstrably mixed ranges),
 and block files past the current count are deleted. Tests:
 `tests/test_cache_fingerprint.py`, plus additions to `test_pipeline.py` and
 `test_summariser.py`.
+
+**Review follow-ups.** Audio retention (delete or archive) now runs in
+`process_session` after the session lock is released; before, archiving moved a
+folder that still held the open `processing.lock` and failed with WinError 32
+after the note and cost row were already done. The lock file is removed before
+the move. Notes now record `note_sha256` in `session.json`; a retry only
+overwrites the earlier note if it is still inside the output folder and
+unchanged, otherwise it writes a new "(2)" note and logs why, so Obsidian edits
+are safe. `note_path` and the hash are saved right after the note is written.
+Quitting the tray now takes the same `_stopping` ownership as Stop, collects a
+recording that ended by itself, and does nothing extra if a stop is in flight.

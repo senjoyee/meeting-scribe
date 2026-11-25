@@ -192,3 +192,34 @@ def test_build_note_shows_warning_under_the_title():
     lines = note.splitlines()
     assert lines[lines.index("# T") + 2] == "> [!warning] Incomplete: 1 of 2"
     assert "[!warning]" not in build_note("T", T0, T1, SUMMARY, [], False)
+
+
+# -- safe overwrite of an earlier note ---------------------------------------
+
+def test_untouched_earlier_note_is_reusable(tmp_path):
+    from scribe.note_writer import content_sha256, reusable_note
+    first = write_note(tmp_path, "n.md", "line1\nline2")
+    assert reusable_note(tmp_path, str(first), content_sha256("line1\nline2")) == first
+
+
+def test_edited_earlier_note_is_not_reusable(tmp_path):
+    from scribe.note_writer import content_sha256, reusable_note
+    first = write_note(tmp_path, "n.md", "original")
+    sha = content_sha256("original")
+    first.write_text("original + my edits", encoding="utf-8")
+    assert reusable_note(tmp_path, str(first), sha) is None
+
+
+def test_earlier_note_outside_the_folder_is_not_reusable(tmp_path):
+    from scribe.note_writer import content_sha256, reusable_note
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    elsewhere = write_note(tmp_path / "other", "n.md", "x")
+    assert reusable_note(vault, str(elsewhere), content_sha256("x")) is None
+
+
+def test_missing_hash_or_path_is_not_reusable(tmp_path):
+    from scribe.note_writer import reusable_note
+    first = write_note(tmp_path, "n.md", "x")
+    assert reusable_note(tmp_path, str(first), None) is None
+    assert reusable_note(tmp_path, None, "abc") is None

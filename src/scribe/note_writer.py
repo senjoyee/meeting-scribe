@@ -10,6 +10,7 @@ a half-written file appear in the vault and index it.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import threading
@@ -106,6 +107,48 @@ def build_note(
         lines.append("")
 
     return "\n".join(lines)
+
+
+def content_sha256(content: str) -> str:
+    """Hash of note text, for spotting later edits.
+
+    Hashed as text (not raw bytes) so Windows line-ending translation on
+    write cannot make an untouched file look edited.
+    """
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def reusable_note(
+    folder: Path, previous: str | Path | None, recorded_sha: str | None
+) -> Path | None:
+    """The earlier note of this session, if it is safe to replace; else None.
+
+    Safe means: it exists, sits inside the output folder, and still has the
+    exact content we wrote (so the user has not edited it in Obsidian).
+    """
+    if not previous:
+        return None
+    path = Path(previous)
+    if not path.is_file():
+        return None
+    try:
+        path.resolve().relative_to(Path(folder).resolve())
+    except ValueError:
+        log.info("Earlier note %s is outside the output folder; "
+                 "not overwriting it", path)
+        return None
+    if not recorded_sha:
+        log.info("No content hash recorded for %s; not overwriting it", path)
+        return None
+    try:
+        current = content_sha256(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return None
+    if current != recorded_sha:
+        log.info("Earlier note %s was edited since it was written; "
+                 "keeping it and writing a new note", path)
+        return None
+    return path
 
 
 def write_note(

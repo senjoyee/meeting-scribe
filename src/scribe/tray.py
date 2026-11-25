@@ -411,7 +411,21 @@ class TrayApp:
 
     def _on_quit(self, *_args) -> None:
         self._watchdog_stop.set()
-        if self._is_recording():
+        # Decide under the lock, exactly like a user Stop, so quit can never
+        # double-stop a recording that a Stop press or the watchdog owns.
+        action = None
+        with self._lock:
+            if self._stopping:
+                pass  # a stop is already in flight; it will collect the audio
+            elif self._ended_by_itself():
+                self._stopping = True
+                action = "collect"
+            elif self._is_recording():
+                self._stopping = True
+                action = "stop"
+        if action == "collect":
+            self._finish_self_stopped()
+        elif action == "stop":
             # Never drop a recording silently on quit.
             self._notify("Stopping the recording before quitting...")
             self._stop_and_process()
