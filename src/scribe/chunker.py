@@ -23,7 +23,7 @@ from __future__ import annotations
 import logging
 import wave
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Iterator
@@ -62,6 +62,10 @@ class Segment:
     start_abs: datetime    # wall clock of the first sample
     duration_s: float
     peak_rms: int          # loudest one-second window in the segment
+    # Raw chunk files this segment was cut from, in order. Together with
+    # start_abs and duration_s this says exactly which audio is inside, which
+    # is what the transcription cache fingerprint is built from.
+    sources: list[str] = field(default_factory=list)
 
     @property
     def is_silent(self) -> bool:
@@ -77,6 +81,7 @@ class _Frame:
     data: bytes
     rms: int
     abs_time: datetime
+    chunk: str = ""        # raw chunk filename this frame came from
 
 
 def iter_frames(
@@ -107,6 +112,7 @@ def iter_frames(
                 yield _Frame(
                     data=data,
                     rms=audioop.rms(data, SAMPLE_WIDTH),
+                    chunk=chunk["file"],
                     abs_time=chunk_start
                     + timedelta(seconds=bytes_to_seconds(offset, sample_rate)),
                 )
@@ -126,11 +132,14 @@ class _SegmentWriter:
         self._wav.setframerate(sample_rate)
         self._bytes = 0
         self.peak_rms = 0
+        self.sources: list[str] = []
         # Rolling one-second window of frame RMS values.
         self._window: deque[int] = deque(maxlen=max(1, 1000 // FRAME_MS))
 
     def add(self, frame: _Frame) -> None:
         self._wav.writeframes(frame.data)
+        if frame.chunk and (not self.sources or self.sources[-1] != frame.chunk):
+            self.sources.append(frame.chunk)
         self._bytes += len(frame.data)
         self._window.append(frame.rms)
         # Mean over the window approximates the RMS of that second closely
@@ -201,6 +210,7 @@ def build_segments(
             start_abs=w.start_abs,
             duration_s=round(w.duration_s, 3),
             peak_rms=w.peak_rms,
+            sources=list(w.sources),
         )
         segments.append(seg)
         log.debug("%s: %.1fs peak_rms=%d%s", seg.name, seg.duration_s,

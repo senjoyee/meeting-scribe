@@ -33,7 +33,7 @@ from .session import MANIFEST_NAME, load_manifest
 from .summariser import summarise
 from .transcriber import (
     AzureConfig,
-    cache_path,
+    has_valid_cache,
     estimate_minutes,
     transcribe_all,
 )
@@ -154,7 +154,7 @@ def _process_locked(
     # an earlier run. Anything else failed and leaves a hole in the transcript.
     to_do = [s for s in all_segments if not s.is_silent]
     failed = [
-        s for s in to_do if s.name not in results and not cache_path(s).exists()
+        s for s in to_do if s.name not in results and not has_valid_cache(s, az)
     ]
     log.info("%d/%d segment(s) transcribed, %.1f billable minute(s)",
              len(to_do) - len(failed), len(to_do), billable)

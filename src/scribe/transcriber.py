@@ -11,6 +11,7 @@ the key never touches config.yaml or the manifest.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -99,14 +100,102 @@ def cache_path(segment: Segment) -> Path:
     return segment.path.with_suffix(".json")
 
 
+# Keys we add to the cached JSON. They are bookkeeping, not part of the API
+# response, so they are stripped before anyone else sees the result.
+_META_KEYS = ("_source", "_fingerprint")
+
+
+def source_description(segment: Segment, az: AzureConfig) -> dict:
+    """Everything that decides what the transcript of this segment says.
+
+    Segment files are rebuilt and renamed on every run, so "sys_seg_0002" can
+    cover different audio next time (after changing segment_max_minutes, or
+    when a session gains chunks). The name alone is not a safe cache key; this
+    description is. Change any of it and the old result must not be reused.
+    """
+    return {
+        "chunks": list(segment.sources),
+        "start": segment.start_abs.isoformat(),
+        "duration_s": round(segment.duration_s, 3),
+        "deployment": az.deployment,
+        "language": az.language or "",
+        "prompt": az.vocabulary_hint or "",
+    }
+
+
+def fingerprint(source: dict) -> str:
+    """Stable hash of a source description (canonical JSON, sha256)."""
+    canonical = json.dumps(source, sort_keys=True, ensure_ascii=False,
+                           separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _write_cache_file(path: Path, payload: dict) -> None:
+    # Unique temp name + atomic replace, so parallel workers or a crash can
+    # never leave a half-written cache file.
+    tmp = path.with_suffix(f".json.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _read_cache(segment: Segment, az: AzureConfig, stamp: bool) -> dict | None:
+    """Return the cached result if it is valid for this segment, else None.
+
+    `stamp=True` also upgrades a legacy cache file (see below) in place.
+    """
+    path = cache_path(segment)
+    if not path.exists():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        log.info("cache unreadable for %s, re-transcribing", segment.name)
+        return None
+    if not isinstance(payload, dict):
+        return None
+
+    current = fingerprint(source_description(segment, az))
+    result = {k: v for k, v in payload.items() if k not in _META_KEYS}
+
+    if "_source" not in payload:
+        # Legacy file written before fingerprints existed. We cannot tell what
+        # audio it came from. Trade-off: trust it once and stamp it with the
+        # current fingerprint, so meetings that were already processed (and
+        # paid for) are not re-billed. If such a file was already stale, the
+        # damage is done; we can only protect from now on.
+        if stamp:
+            log.info("%s: legacy cache stamped with fingerprint %s",
+                     segment.name, current[:12])
+            _write_cache_file(path, {**result,
+                                     "_source": source_description(segment, az),
+                                     "_fingerprint": current})
+        return result
+
+    if payload.get("_fingerprint") != current:
+        log.info("cache stale for %s, re-transcribing", segment.name)
+        return None
+    return result
+
+
+def has_valid_cache(segment: Segment, az: AzureConfig) -> bool:
+    """True if a stored result exists AND matches this segment and config.
+
+    Use this instead of `cache_path(...).exists()`: a file can exist and still
+    belong to different audio.
+    """
+    return _read_cache(segment, az, stamp=False) is not None
+
+
 def transcribe_segment(
     segment: Segment, az: AzureConfig, api_key: str, force: bool = False
 ) -> dict:
     """Transcribe one segment, using the on-disk cache when possible."""
     cached = cache_path(segment)
-    if cached.exists() and not force:
-        log.debug("%s: using cached transcription", segment.name)
-        return json.loads(cached.read_text(encoding="utf-8"))
+    if not force:
+        hit = _read_cache(segment, az, stamp=True)
+        if hit is not None:
+            log.debug("%s: using cached transcription", segment.name)
+            return hit
 
     data = {"response_format": "verbose_json"}
     if az.language:
@@ -159,9 +248,9 @@ def transcribe_segment(
         result = response.json()
         # Write the cache before returning: a crash after this point must not
         # cost a paid upload.
-        tmp = cached.with_suffix(f".json.{os.getpid()}.{threading.get_ident()}.tmp")
-        tmp.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, cached)
+        source = source_description(segment, az)
+        _write_cache_file(cached, {**result, "_source": source,
+                                   "_fingerprint": fingerprint(source)})
         log.info("%s: transcribed (%.1fs audio)", segment.name, segment.duration_s)
         return result
 
@@ -186,7 +275,7 @@ def transcribe_all(
     if not todo:
         return {}
 
-    cached = sum(1 for s in todo if cache_path(s).exists())
+    cached = sum(1 for s in todo if has_valid_cache(s, az))
     if cached:
         log.info("Resuming: %d/%d segment(s) already transcribed",
                  cached, len(todo))

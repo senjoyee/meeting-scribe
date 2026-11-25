@@ -227,3 +227,60 @@ def test_missing_chat_deployment_is_rejected():
     cfg.azure_openai["chat_deployment"] = ""
     with pytest.raises(SummaryError, match="chat_deployment"):
         ChatConfig.from_config(cfg)
+
+
+# -- block cache fingerprints --------------------------------------------
+
+
+def _parts(user_text):
+    import re
+    return re.findall(r"### Part \d+ \([0-9:\-]+\)", user_text)
+
+
+def test_changing_block_size_never_mixes_old_and_new_blocks(tmp_path, calls):
+    summarise(utts(120), FakeCfg(budget=10, block_minutes=60), tmp_path)
+    calls.clear()
+    summarise(utts(120), FakeCfg(budget=10, block_minutes=30), tmp_path)
+
+    # Every block changed range, so all 4 were re-summarised, then the reduce.
+    assert len(calls) == 5
+    assert _parts(calls[-1]["user"]) == [
+        "### Part 1 (09:40-10:09)", "### Part 2 (10:10-10:39)",
+        "### Part 3 (10:40-11:09)", "### Part 4 (11:10-11:39)",
+    ]
+
+
+def test_shrinking_block_count_removes_leftover_block_files(tmp_path, calls):
+    summarise(utts(120), FakeCfg(budget=10, block_minutes=30), tmp_path)
+    summarise(utts(120), FakeCfg(budget=10, block_minutes=60), tmp_path)
+    files = sorted(p.name for p in (tmp_path / "summaries").glob("block_*.md"))
+    assert files == ["block_001.md", "block_002.md"]
+    assert len(_parts(calls[-1]["user"])) == 2
+
+
+def test_cached_block_has_header_and_is_reused_without_it(tmp_path, calls):
+    summarise(utts(120), FakeCfg(budget=10, block_minutes=30), tmp_path)
+    first = (tmp_path / "summaries" / "block_001.md").read_text(encoding="utf-8")
+    assert first.startswith("<!-- scribe-cache: ")
+    calls.clear()
+    summarise(utts(120), FakeCfg(budget=10, block_minutes=30), tmp_path)
+    assert len(calls) == 1  # reduce only
+    assert "scribe-cache" not in calls[0]["user"]
+
+
+def test_changed_transcript_re_summarises_that_block(tmp_path, calls):
+    summarise(utts(120), FakeCfg(budget=10, block_minutes=30), tmp_path)
+    calls.clear()
+    summarise(utts(120, text="different words"),
+              FakeCfg(budget=10, block_minutes=30), tmp_path)
+    assert len(calls) == 5
+
+
+def test_headerless_legacy_block_is_re_summarised(tmp_path, calls):
+    summarise(utts(120), FakeCfg(budget=10, block_minutes=30), tmp_path)
+    block = tmp_path / "summaries" / "block_002.md"
+    text = block.read_text(encoding="utf-8")
+    block.write_text(text.split("\n", 1)[1], encoding="utf-8")  # drop header
+    calls.clear()
+    summarise(utts(120), FakeCfg(budget=10, block_minutes=30), tmp_path)
+    assert len(calls) == 2  # block 2 again + reduce

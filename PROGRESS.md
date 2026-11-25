@@ -609,3 +609,21 @@ keeps recording. `RecordingSession` gained `STOP_*` reason constants (also
 logged), `has_started`, and `dead_streams()`; a crashed supervisor now reports
 `stop_reason` "internal error". The CLI `scribe record` is unchanged. Tests:
 `tests/test_tray_watchdog.py`.
+
+**Caches are keyed by content, not by position.** Segment files are rebuilt
+and renamed every run, so `sys_seg_0002.json` could belong to different audio
+after changing `segment_max_minutes` or when a session gained chunks (some
+audio never transcribed, some duplicated, silently). Now each cached
+transcription stores `_source` (ordered raw chunk files, segment start time,
+duration, audio deployment, language, vocabulary hint) and `_fingerprint`
+(sha256 of that). A mismatch logs "cache stale ... re-transcribing" and
+uploads again. `has_valid_cache(seg, az)` replaces `cache_path(...).exists()`
+in the pipeline's failed-segment count. Old cache files with no `_source` are
+trusted once and stamped, so past meetings are not re-billed (they could
+already be stale; we cannot know). Block summaries get a first-line
+`<!-- scribe-cache: <sha256> -->` header covering block number, time range,
+text, map prompt, chat deployment and temperature; mismatches and headerless
+legacy blocks are re-summarised (cheap, and they demonstrably mixed ranges),
+and block files past the current count are deleted. Tests:
+`tests/test_cache_fingerprint.py`, plus additions to `test_pipeline.py` and
+`test_summariser.py`.

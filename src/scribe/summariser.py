@@ -14,6 +14,7 @@ rather than re-summarising eight hours of conversation.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -235,6 +236,46 @@ def _time_range(block: list[Utterance]) -> str:
     )
 
 
+_CACHE_TAG = "<!-- scribe-cache: "
+
+
+def _block_fingerprint(i: int, rng: str, block_text: str, chat_cfg: ChatConfig) -> str:
+    """Hash of everything that decides what a block summary says.
+
+    Blocks are cached by number, but "block 2" covers different minutes if
+    map_block_minutes changes or the transcript changes (e.g. a partial
+    session retried). So the cache is keyed on the content, not the number.
+    """
+    payload = json.dumps(
+        {"index": i, "range": rng, "text": block_text,
+         "prompt": MAP_SYSTEM_PROMPT, "deployment": chat_cfg.deployment,
+         "temperature": TEMPERATURE},
+        sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _read_block_cache(path: Path, fp: str) -> str | None:
+    """Return the cached block body if its header matches `fp`, else None.
+
+    Files with no header (written before fingerprints existed) count as stale
+    and are re-summarised. Unlike transcription, a summary is cheap, and the
+    old numbering demonstrably mixed up time ranges, so we do not trust them.
+    """
+    if not path.exists():
+        return None
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    first, _, rest = text.partition("\n")
+    if not (first.startswith(_CACHE_TAG) and first.endswith(" -->")):
+        return None
+    if first[len(_CACHE_TAG):-len(" -->")].strip() != fp:
+        return None
+    return rest
+
+
 def summarise(
     utterances: list[Utterance], cfg, session_dir: Path
 ) -> SummaryResult:
@@ -266,14 +307,23 @@ def summarise(
     cache_dir = session_dir / "summaries"
     cache_dir.mkdir(parents=True, exist_ok=True)
 
+    # Block files beyond the current count are leftovers from an earlier run
+    # with different settings. Remove them so they can never be read.
+    for old in cache_dir.glob("block_*.md"):
+        stem = old.stem.split("_", 1)[-1]
+        if stem.isdigit() and int(stem) > len(blocks):
+            old.unlink(missing_ok=True)
+
     block_summaries: list[str] = []
     total_usage: dict = {}
     for i, block in enumerate(blocks, start=1):
         rng = _time_range(block)
         cache = cache_dir / f"block_{i:03d}.md"
-        if cache.exists():
+        fp = _block_fingerprint(i, rng, _block_text(block), chat_cfg)
+        cached_body = _read_block_cache(cache, fp)
+        if cached_body is not None:
             log.info("Block %d/%d (%s): using cached summary", i, len(blocks), rng)
-            block_summaries.append(cache.read_text(encoding="utf-8"))
+            block_summaries.append(cached_body)
             continue
 
         log.info("Block %d/%d (%s): summarising", i, len(blocks), rng)
@@ -286,7 +336,7 @@ def summarise(
         body = f"### Part {i} ({rng})\n\n{text}"
         # Cache before continuing: a failure later must not re-bill this block.
         tmp = cache.with_suffix(f".md.{os.getpid()}.{threading.get_ident()}.tmp")
-        tmp.write_text(body, encoding="utf-8")
+        tmp.write_text(f"{_CACHE_TAG}{fp} -->\n{body}", encoding="utf-8")
         os.replace(tmp, cache)
         block_summaries.append(body)
 

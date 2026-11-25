@@ -224,3 +224,35 @@ def test_full_success_with_keep_audio_leaves_wavs(tmp_path, env):
     result = process_session(session, make_cfg(tmp_path, keep_audio=True))
     assert result.complete
     assert len(wavs(session)) > 0
+
+
+def test_failed_segment_counting_uses_validity_not_existence(
+        tmp_path, env, monkeypatch):
+    """A cache file made from other audio exists but must not count as done."""
+    session = make_session(tmp_path)
+    cfg = make_cfg(tmp_path, keep_audio=True)
+    process_session(session, cfg)  # everything transcribed and cached
+
+    # Make mic's cache look like it came from different audio.
+    mic_cache = session / "segments" / "mic_seg_0001.json"
+    data = json.loads(mic_cache.read_text(encoding="utf-8"))
+    data["_source"] = {"chunks": ["something_else.wav"]}
+    data["_fingerprint"] = "0" * 64
+    mic_cache.write_text(json.dumps(data), encoding="utf-8")
+
+    from scribe import transcriber
+
+    real = transcriber._read_cache
+
+    def only_valid_cache_or_fail(segment, az, api_key, force=False):
+        hit = real(segment, az, stamp=False)
+        if hit is None:
+            raise TranscriptionError("simulated failure")
+        return hit
+
+    monkeypatch.setattr("scribe.transcriber.transcribe_segment",
+                        only_valid_cache_or_fail)
+    result = process_session(session, cfg)
+
+    assert (result.failed_segments, result.total_segments) == (1, 2)
+    assert status_of(session) == "partial"
