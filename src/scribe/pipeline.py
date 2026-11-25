@@ -4,9 +4,12 @@
 
 Every stage is resumable (ground rule 4). Segments and their transcription
 results live on disk beside the raw audio, so re-running `scribe process` on a
-session that failed halfway re-uploads only what did not succeed. Raw audio is
-never deleted here — that is v0.3's `keep_audio` handling, and §5 is explicit
-that audio survives until transcription has succeeded.
+session that failed halfway re-uploads only what did not succeed.
+
+Raw audio is deleted (or archived) only at the very end, per `keep_audio`
+(FR-10), and only when EVERY non-silent segment was transcribed. If some
+segments failed, the note is still written, but with a warning, the session
+status becomes "partial", and the audio is kept so a retry can fill the gaps.
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ import logging
 import os
 import shutil
 from datetime import datetime
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import costlog
@@ -40,8 +44,27 @@ class PipelineError(Exception):
     """The session cannot be processed."""
 
 
-def process_session(session_dir: Path, cfg: Config) -> Path:
-    """Process one session folder. Returns the transcript path."""
+@dataclass
+class ProcessResult:
+    """What `process_session` did, so callers can tell full from partial."""
+
+    note_path: Path
+    failed_segments: int = 0   # non-silent segments with no transcription
+    total_segments: int = 0    # non-silent segments overall
+
+    @property
+    def complete(self) -> bool:
+        return self.failed_segments == 0
+
+
+def process_session(session_dir: Path, cfg: Config) -> ProcessResult:
+    """Process one session folder and return a `ProcessResult`.
+
+    On full success the note is final, the status is "done", a cost row is
+    logged and raw audio is handled per `keep_audio`. If some segments failed
+    (but not all), the note is written with a warning, the status is "partial",
+    and audio is kept; call this again to retry just the failed segments.
+    """
     session_dir = Path(session_dir)
     manifest_path = session_dir / MANIFEST_NAME
     if not manifest_path.exists():
@@ -111,9 +134,17 @@ def process_session(session_dir: Path, cfg: Config) -> Path:
     transcript_path = write_transcript(session_dir, manifest, utterances, billable)
     log.info("Transcript written: %s", transcript_path)
 
-    done = sum(1 for s in all_segments if cache_path(s).exists())
+    # A segment counts as transcribed if we have its result now or cached from
+    # an earlier run. Anything else failed and leaves a hole in the transcript.
+    to_do = [s for s in all_segments if not s.is_silent]
+    failed = [
+        s for s in to_do if s.name not in results and not cache_path(s).exists()
+    ]
     log.info("%d/%d segment(s) transcribed, %.1f billable minute(s)",
-             done, len([s for s in all_segments if not s.is_silent]), billable)
+             len(to_do) - len(failed), len(to_do), billable)
+    if failed:
+        log.warning("%d segment(s) could not be transcribed; the note will "
+                    "be marked incomplete and audio kept.", len(failed))
 
     # -- 5. summarise ---------------------------------------------------
     _set_status(session_dir, manifest, "summarising")
@@ -140,13 +171,30 @@ def process_session(session_dir: Path, cfg: Config) -> Path:
         summary_markdown=summary.markdown,
         utterances=utterances,
         include_transcript=bool(out.get("include_transcript", False)),
+        warning=(
+            f"Incomplete: {len(failed)} of {len(to_do)} audio segments could "
+            "not be transcribed. Re-run processing to fill the gaps."
+            if failed else None
+        ),
     )
+    # On a retry, replace the note from the earlier run rather than leaving a
+    # near-duplicate "(2)" file beside it.
+    previous = manifest.get("note_path")
     note_path = write_note(
-        Path(folder), note_filename(started, manifest.get("title")), note
+        Path(folder), note_filename(started, manifest.get("title")), note,
+        overwrite=Path(previous) if previous else None,
     )
+    manifest["note_path"] = str(note_path)
+    log.info("Note written: %s", note_path)
+
+    if failed:
+        # Not "done": that status hides the session from the retry list, and
+        # the audio must survive so the missing segments can be re-uploaded.
+        # No cost row either - the retry will log one, avoiding double counts.
+        _set_status(session_dir, manifest, "partial")
+        return ProcessResult(note_path, len(failed), len(to_do))
 
     _set_status(session_dir, manifest, "done")
-    log.info("Note written: %s", note_path)
 
     # NFR-5: one row per meeting so monthly spend is predictable.
     costlog.record(
@@ -167,7 +215,7 @@ def process_session(session_dir: Path, cfg: Config) -> Path:
     # survives until transcription has succeeded.
     _handle_audio_retention(session_dir, out)
 
-    return note_path
+    return ProcessResult(note_path, 0, len(to_do))
 
 
 def _handle_audio_retention(session_dir: Path, out: dict) -> None:

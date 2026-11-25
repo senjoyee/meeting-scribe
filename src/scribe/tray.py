@@ -218,7 +218,7 @@ class TrayApp:
             self._jobs += 1
         self._refresh()
         try:
-            note = process_session(folder, self.cfg)
+            result = process_session(folder, self.cfg)
         except Exception as exc:  # noqa: BLE001
             log.exception("Processing failed")
             self._error = True
@@ -228,8 +228,15 @@ class TrayApp:
             )
             return
         else:
-            # FR-9: tell the user where the note landed.
-            self._notify(f"Note ready:\n{note.name}", APP_NAME)
+            if result.complete:
+                # FR-9: tell the user where the note landed.
+                self._notify(f"Note ready:\n{result.note_path.name}", APP_NAME)
+            else:
+                self._notify(
+                    f"Note written but incomplete ({result.failed_segments} "
+                    "segments failed). Use 'Process last recording' to retry.",
+                    APP_NAME,
+                )
         finally:
             with self._lock:
                 self._jobs -= 1

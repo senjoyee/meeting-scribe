@@ -51,8 +51,14 @@ def build_note(
     summary_markdown: str,
     utterances: list[Utterance],
     include_transcript: bool,
+    warning: str | None = None,
 ) -> str:
-    """Render the §7 template."""
+    """Render the §7 template.
+
+    `warning` is an optional one-line notice shown right under the title. The
+    pipeline uses it to flag a note built from incomplete transcription, so
+    nobody mistakes a note with a hole in it for the whole meeting.
+    """
     duration_min = (
         (end - start).total_seconds() / 60 if end else 0.0
     )
@@ -72,6 +78,10 @@ def build_note(
         f"# {display_title}",
         "",
     ]
+
+    if warning:
+        # Obsidian callout syntax: renders as a highlighted warning box.
+        lines += [f"> [!warning] {warning}", ""]
 
     sections = extract_sections(summary_markdown)
     if "" in sections:
@@ -97,14 +107,24 @@ def build_note(
     return "\n".join(lines)
 
 
-def write_note(folder: Path, filename: str, content: str) -> Path:
-    """Write atomically into the vault, never overwriting an existing note."""
+def write_note(
+    folder: Path, filename: str, content: str, overwrite: Path | None = None
+) -> Path:
+    """Write atomically into the vault.
+
+    Normally never overwrites an existing note. The one exception is
+    `overwrite`: the pipeline passes the note it wrote for this same session
+    last time, so a retry replaces that note instead of leaving a duplicate.
+    """
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
 
     path = folder / filename
+    if overwrite is not None and Path(overwrite).is_file():
+        # Same session, earlier run: replace that exact file.
+        path = Path(overwrite)
     # Re-processing a session should not silently clobber an edited note.
-    if path.exists():
+    elif path.exists():
         stem, suffix = path.stem, path.suffix
         n = 2
         while (folder / f"{stem} ({n}){suffix}").exists():

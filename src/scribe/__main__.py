@@ -248,12 +248,20 @@ def main(argv: list[str] | None = None) -> int:
             log.info("Processing most recent session: %s", folder.name)
 
         try:
-            out = process_session(folder, cfg)
+            result = process_session(folder, cfg)
         except (PipelineError, TranscriptionError, SummaryError) as exc:
             log.error("%s", exc)
             log.error("Raw audio is retained. Fix the problem and re-run to resume.")
             return 1
-        print(f"\nNote:\n  {out}")
+        print(f"\nNote:\n  {result.note_path}")
+        if not result.complete:
+            print(
+                f"\nIncomplete: {result.failed_segments} of "
+                f"{result.total_segments} audio segments could not be "
+                "transcribed. Audio is kept. Re-run `python -m scribe process` "
+                "to retry."
+            )
+            return 2
         return 0
 
     return 2

@@ -27,7 +27,12 @@ from .session import MANIFEST_NAME, load_manifest
 log = logging.getLogger(__name__)
 
 # Statuses meaning "there is more to do here".
-UNFINISHED = ("recording", "recorded", "transcribing", "summarising", "transcribed")
+# "partial" = a note was written but some segments failed to transcribe, so a
+# retry is still wanted.
+UNFINISHED = (
+    "recording", "recorded", "transcribing", "summarising", "transcribed",
+    "partial",
+)
 
 # A session claiming to record but untouched for this long is abandoned, not
 # live. Capture writes a chunk every 60s by default, so a few minutes of

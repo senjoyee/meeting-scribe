@@ -169,3 +169,26 @@ def test_repeated_writes_keep_incrementing(tmp_path):
     write_note(tmp_path, "n.md", "b")
     third = write_note(tmp_path, "n.md", "c")
     assert third.name == "n (3).md"
+
+
+def test_overwrite_replaces_the_given_note_in_place(tmp_path):
+    """A retry of the same session replaces its earlier note, no "(2)"."""
+    first = write_note(tmp_path, "note.md", "partial")
+    again = write_note(tmp_path, "note.md", "complete", overwrite=first)
+    assert again == first
+    assert first.read_text(encoding="utf-8") == "complete"
+    assert [p.name for p in tmp_path.iterdir()] == ["note.md"]
+
+
+def test_overwrite_of_a_missing_file_falls_back_to_normal_naming(tmp_path):
+    gone = tmp_path / "gone.md"
+    path = write_note(tmp_path, "note.md", "x", overwrite=gone)
+    assert path.name == "note.md"
+
+
+def test_build_note_shows_warning_under_the_title():
+    note = build_note("T", T0, T1, SUMMARY, [], include_transcript=False,
+                      warning="Incomplete: 1 of 2")
+    lines = note.splitlines()
+    assert lines[lines.index("# T") + 2] == "> [!warning] Incomplete: 1 of 2"
+    assert "[!warning]" not in build_note("T", T0, T1, SUMMARY, [], False)

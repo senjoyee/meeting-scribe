@@ -559,3 +559,21 @@ Deferred by design:
 - **The 8-hour acceptance test (§8)** cannot run until the pipeline exists.
   Capture-side prerequisites are in place: flat memory, bounded queue, disk
   guard, keep-awake, per-chunk manifest flush.
+
+---
+
+## Audit fixes (2026-11-25)
+
+**Partial transcription no longer looks like success.** Before, if some audio
+segments failed to transcribe (but not all), `process_session` still wrote the
+note, marked the session `done` and, with `keep_audio: false`, deleted the
+audio, leaving a silent hole in the note and no way to retry. Now the pipeline
+counts the non-silent segments with no result. If any are missing it still
+writes the note, but with a `> [!warning] Incomplete: N of M ...` callout under
+the title, sets status `partial`, keeps all audio and writes no cost row (the
+retry logs it, so nothing is double counted). `partial` is in `orphans.UNFINISHED`,
+so the tray and `scribe status` offer a retry. The note path is saved in
+`session.json` (`note_path`); a retry replaces that file instead of creating a
+"(2)" copy. `process_session` now returns a `ProcessResult` (note path, failed
+and total segment counts, `.complete`); the tray toasts "incomplete" and
+`scribe process` exits with code 2 in that case. Tests: `tests/test_pipeline.py`.
