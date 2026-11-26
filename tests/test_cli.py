@@ -109,3 +109,31 @@ def test_check_speech_failure_exits_one(tmp_path, monkeypatch):
 
     monkeypatch.setattr("scribe.speech_transcriber.check_connectivity", boom)
     assert main(["--config", _write_cfg(tmp_path), "check-speech"]) == 1
+
+
+def test_check_speech_save_without_diarization_errors(tmp_path):
+    with pytest.raises(SystemExit) as exc:
+        main(["--config", _write_cfg(tmp_path), "check-speech",
+              "--save", str(tmp_path / "out.json")])
+    assert exc.value.code == 2
+
+
+def test_check_speech_diarization_missing_wav_exits_nonzero(tmp_path):
+    assert main(["--config", _write_cfg(tmp_path), "check-speech",
+                 "--diarization", str(tmp_path / "nope.wav")]) != 0
+
+
+def test_check_speech_diarization_happy_path_saves_json(
+        tmp_path, monkeypatch, capsys):
+    wav = tmp_path / "a.wav"
+    wav.write_bytes(b"RIFF")
+    out = tmp_path / "resp.json"
+    monkeypatch.setattr("scribe.speech_transcriber.probe_diarization",
+                        lambda cfg, w: {"phrases": [{"speaker": 0, "text": "x"}]})
+    code = main(["--config", _write_cfg(tmp_path), "check-speech",
+                 "--diarization", str(wav), "--save", str(out)])
+    assert code == 0
+    assert "with_speaker_count: 1" in capsys.readouterr().out
+    import json
+    assert json.loads(out.read_text(encoding="utf-8")) == {
+        "phrases": [{"speaker": 0, "text": "x"}]}

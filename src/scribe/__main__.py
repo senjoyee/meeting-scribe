@@ -47,10 +47,19 @@ def build_parser() -> argparse.ArgumentParser:
              "uploading a meeting",
     )
 
-    sub.add_parser(
+    speech = sub.add_parser(
         "check-speech",
         help="verify the Azure Speech endpoint, api-version and API key "
              "without uploading a meeting",
+    )
+    speech.add_argument(
+        "--diarization", metavar="WAV",
+        help="instead of the normal check, make ONE paid upload of this WAV "
+             "with speaker labels on and print what Azure returned",
+    )
+    speech.add_argument(
+        "--save", metavar="PATH",
+        help="with --diarization: also save the full JSON reply here",
     )
 
     sub.add_parser("tray", help="run the system-tray app (hotkey + menu)")
@@ -88,7 +97,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
     setup_logging(verbose=args.verbose)
 
     # Secrets live in the environment (NFR-2); a .env file is a convenient way
@@ -252,6 +262,31 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "check-speech":
         from .speech_transcriber import check_connectivity as check_speech
         from .transcriber import TranscriptionError
+
+        if args.save and not args.diarization:
+            parser.error("--save needs --diarization WAV")
+        if args.diarization:
+            import json
+
+            from .speech_transcriber import describe_phrases, probe_diarization
+
+            wav = Path(args.diarization)
+            if not wav.is_file():
+                log.error("WAV file not found: %s", wav)
+                return 1
+            try:
+                resp = probe_diarization(cfg, wav)
+            except TranscriptionError as exc:  # AuthError is a subclass
+                log.error("%s", exc)
+                return 1
+            for key, value in describe_phrases(resp).items():
+                print(f"{key}: {value}")
+            if args.save:
+                Path(args.save).write_text(
+                    json.dumps(resp, indent=2, ensure_ascii=False),
+                    encoding="utf-8")
+                print(f"saved full response to {args.save}")
+            return 0
 
         try:
             print(check_speech(cfg))

@@ -722,3 +722,36 @@ already transcribed" and uploaded nothing.
 
 Summary then ran on `gpt-6-luna` (see "Deployments actually available"): one
 call, 9,500 tokens, all five §7 sections present.
+
+## Speaker naming, Phase 1b — speaker labels on `sys` (in progress)
+
+Plan approved 2026-11-26 with these choices: unnamed speaker clips kept up to
+14 days then swept; in `name-speakers` Enter replays a clip and `-` skips;
+saving counts as named (clips deleted); a read-only `speakers:` frontmatter
+line; rename-summary tokens are logged, not written to `costs.csv`.
+
+### Step 1 — probe tool
+
+`python -m scribe check-speech --diarization WAV [--save PATH]` makes ONE paid
+upload with diarization forced on and prints a summary of the speaker labels.
+The mic cache fingerprint now always records `diarization: false`, so switching
+diarization on never re-uploads (or re-bills) the mic stream.
+
+### Step 1b — live shape check, 2026-11-26 (passed)
+
+Synthetic audio only: 83 s, 12 alternating lines from two built-in Windows
+voices (Microsoft David, en-US male; Microsoft Hazel, en-GB female), 16 kHz
+mono, locale en-GB. Cost about £0.01.
+
+- HTTP 200. 23 phrases, **every one** has an integer `speaker`.
+- **Speaker IDs were 1 and 2, not 0-based** as the docs suggest. Code must not
+  assume either: keep `is None` checks and number S1..SN by first heard.
+- All 23 phrases were attributed to the right voice (lines split at sentence
+  ends; no wrong labels).
+- Phrase keys: `confidence, durationMilliseconds, locale, offsetMilliseconds,
+  speaker, text` (`words` stripped). `combinedPhrases` has `text` only.
+- Saved as `tests/fixtures/speech_diarized_tts.json` (synthetic, safe to
+  commit).
+
+Caveat: TTS voices are far easier to tell apart than real people on a Teams
+call. Real accuracy is checked in Step 10.

@@ -1,0 +1,194 @@
+{
+  "durationMilliseconds": 83334,
+  "combinedPhrases": [
+    {
+      "text": "Good morning. Thanks for joining the project review today. Shall we start with the budget update? Yes, happy to. The budget is on track, and we have spent about 40% of the allocations so far. That is good news. Are there any risks we should be aware of before the next quarter? The main risk is the supplier contract. It needs renewing by the end of January. Understood. Who is going to own the renewal conversation with the supplier? I will take that action. I will set up a call with them early next week. Great. The second topic is the testing schedule for the new reporting tool. Testing starts on the 3rd of December. We expect it to run for about two weeks. Do we have enough people for that or should we bring in extra help? We have enough people for now, but I would like a contingency plan just in case. Fair enough. Let us agree to review staffing again at the end of the first week. Agreed. I will send round a short summary of today's decisions this afternoon."
+    }
+  ],
+  "phrases": [
+    {
+      "speaker": 1,
+      "offsetMilliseconds": 110,
+      "durationMilliseconds": 720,
+      "text": "Good morning.",
+      "locale": "en-GB",
+      "confidence": 0.95568776
+    },
+    {
+      "speaker": 1,
+      "offsetMilliseconds": 1630,
+      "durationMilliseconds": 2240,
+      "text": "Thanks for joining the project review today.",
+      "locale": "en-GB",
+      "confidence": 0.95568776
+    },
+    {
+      "speaker": 1,
+      "offsetMilliseconds": 4670,
+      "durationMilliseconds": 2080,
+      "text": "Shall we start with the budget update?",
+      "locale": "en-GB",
+      "confidence": 0.95568776
+    },
+    {
+      "speaker": 2,
+      "offsetMilliseconds": 8110,
+      "durationMilliseconds": 1520,
+      "text": "Yes, happy to.",
+      "locale": "en-GB",
+      "confidence": 0.95568776
+    },
+    {
+      "speaker": 2,
+      "offsetMilliseconds": 10590,
+      "durationMilliseconds": 5520,
+      "text": "The budget is on track, and we have spent about 40% of the allocations so far.",
+      "locale": "en-GB",
+      "confidence": 0.95568776
+    },
+    {
+      "speaker": 1,
+      "offsetMilliseconds": 17470,
+      "durationMilliseconds": 1120,
+      "text": "That is good news.",
+      "locale": "en-GB",
+      "confidence": 0.95568776
+    },
+    {
+      "speaker": 1,
+      "offsetMilliseconds": 19390,
+      "durationMilliseconds": 3200,
+      "text": "Are there any risks we should be aware of before the next quarter?",
+      "locale": "en-GB",
+      "confidence": 0.95568776
+    },
+    {
+      "speaker": 2,
+      "offsetMilliseconds": 24110,
+      "durationMilliseconds": 2560,
+      "text": "The main risk is the supplier contract.",
+      "locale": "en-GB",
+      "confidence": 0.96828645
+    },
+    {
+      "speaker": 2,
+      "offsetMilliseconds": 27390,
+      "durationMilliseconds": 2560,
+      "text": "It needs renewing by the end of January.",
+      "locale": "en-GB",
+      "confidence": 0.96828645
+    },
+    {
+      "speaker": 1,
+      "offsetMilliseconds": 31390,
+      "durationMilliseconds": 720,
+      "text": "Understood.",
+      "locale": "en-GB",
+      "confidence": 0.96828645
+    },
+    {
+      "speaker": 1,
+      "offsetMilliseconds": 32910,
+      "durationMilliseconds": 3280,
+      "text": "Who is going to own the renewal conversation with the supplier?",
+      "locale": "en-GB",
+      "confidence": 0.96828645
+    },
+    {
+      "speaker": 2,
+      "offsetMilliseconds": 37550,
+      "durationMilliseconds": 1520,
+      "text": "I will take that action.",
+      "locale": "en-GB",
+      "confidence": 0.96828645
+    },
+    {
+      "speaker": 2,
+      "offsetMilliseconds": 39870,
+      "durationMilliseconds": 2800,
+      "text": "I will set up a call with them early next week.",
+      "locale": "en-GB",
+      "confidence": 0.96828645
+    },
+    {
+      "speaker": 1,
+      "offsetMilliseconds": 44030,
+      "durationMilliseconds": 480,
+      "text": "Great.",
+      "locale": "en-GB",
+      "confidence": 0.96828645
+    },
+    {
+      "speaker": 1,
+      "offsetMilliseconds": 45310,
+      "durationMilliseconds": 3520,
+      "text": "The second topic is the testing schedule for the new reporting tool.",
+      "locale": "en-GB",
+      "confidence": 0.96828645
+    },
+    {
+      "speaker": 2,
+      "offsetMilliseconds": 50410,
+      "durationMilliseconds": 2400,
+      "text": "Testing starts on the 3rd of December.",
+      "locale": "en-GB",
+      "confidence": 0.9305723
+    },
+    {
+      "speaker": 2,
+      "offsetMilliseconds": 53690,
+      "durationMilliseconds": 2960,
+      "text": "We expect it to run for about two weeks.",
+      "locale": "en-GB",
+      "confidence": 0.9305723
+    },
+    {
+      "speaker": 1,
+      "offsetMilliseconds": 58010,
+      "durationMilliseconds": 3840,
+      "text": "Do we have enough people for that or should we bring in extra help?",
+      "locale": "en-GB",
+      "confidence": 0.9305723
+    },
+    {
+      "speaker": 2,
+      "offsetMilliseconds": 63370,
+      "durationMilliseconds": 5120,
+      "text": "We have enough people for now, but I would like a contingency plan just in case.",
+      "locale": "en-GB",
+      "confidence": 0.9305723
+    },
+    {
+      "speaker": 1,
+      "offsetMilliseconds": 69850,
+      "durationMilliseconds": 800,
+      "text": "Fair enough.",
+      "locale": "en-GB",
+      "confidence": 0.9305723
+    },
+    {
+      "speaker": 1,
+      "offsetMilliseconds": 71450,
+      "durationMilliseconds": 3520,
+      "text": "Let us agree to review staffing again at the end of the first week.",
+      "locale": "en-GB",
+      "confidence": 0.9305723
+    },
+    {
+      "speaker": 2,
+      "offsetMilliseconds": 76310,
+      "durationMilliseconds": 720,
+      "text": "Agreed.",
+      "locale": "en-GB",
+      "confidence": 0.95238465
+    },
+    {
+      "speaker": 2,
+      "offsetMilliseconds": 77750,
+      "durationMilliseconds": 4320,
+      "text": "I will send round a short summary of today's decisions this afternoon.",
+      "locale": "en-GB",
+      "confidence": 0.95238465
+    }
+  ]
+}

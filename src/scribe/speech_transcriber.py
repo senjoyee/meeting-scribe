@@ -195,9 +195,12 @@ def source_description(segment: Segment, cfg) -> dict:
         "engine": ENGINE_NAME,
         "api_version": cfg.azure_speech.api_version,
         "locale": cfg.azure_speech.locale,
-        # Only the sys stream is ever diarized, but the setting is recorded
-        # for both: switching it on later must not reuse old caches.
-        "diarization": bool(cfg.diarization.enabled),
+        # Only the sys stream is ever diarized (see build_definition). The mic
+        # stream therefore always records False, so toggling diarization
+        # never invalidates (and re-bills) the mic cache. With diarization
+        # off, both fingerprints are identical to before this change.
+        "diarization": (bool(cfg.diarization.enabled)
+                        if segment.stream == "sys" else False),
         "max_speakers": int(cfg.diarization.max_speakers),
         "phrases": _phrases(cfg),
         "chunks": list(segment.sources),
@@ -381,6 +384,63 @@ def transcribe_all_speech(
         log.warning("%d window(s) failed; transcript will have gaps. "
                     "Re-run `scribe process` to retry just those.", len(errors))
     return results
+
+
+def probe_diarization(cfg, wav: Path) -> dict:
+    """ONE paid upload of `wav` with diarization forced on; returns the reply.
+
+    Why: before relying on speaker labels we want to see the real response
+    shape from Azure. Nothing is cached and there are no retries, so it can
+    never cost more than one request. Config is not modified.
+    """
+    endpoint = check_endpoint(cfg)
+    api_key = get_api_key()
+    definition = build_definition("sys", cfg)
+    # Same key shape build_definition uses, but on regardless of config.
+    definition["diarization"] = {
+        "enabled": True,
+        "maxSpeakers": int(cfg.diarization.max_speakers),
+    }
+    try:
+        response = _post_once(speech_url(cfg), api_key, Path(wav), definition,
+                              float(cfg.azure_speech.request_timeout_s))
+    except (requests.RequestException, OSError) as exc:
+        raise TranscriptionError(f"Could not reach {endpoint}: {exc}") from exc
+    _raise_for_status(response, Path(wav).name, cfg)
+    if not response.ok:
+        raise TranscriptionError(
+            f"HTTP {response.status_code} {response.text[:300]}")
+    return _strip_words(response.json())
+
+
+def describe_phrases(resp: dict) -> dict:
+    """Summarise the speaker labels in a Speech response. Pure function.
+
+    Speaker ids start at 0, so "has a speaker" means "key present and not
+    None" - never a truthiness test, which would drop speaker 0.
+    """
+    phrases = resp.get("phrases") if isinstance(resp, dict) else None
+    if not isinstance(phrases, list):
+        phrases = []
+    speakers = []
+    for p in phrases:
+        if isinstance(p, dict) and p.get("speaker") is not None:
+            speakers.append(p["speaker"])
+    first = phrases[0] if phrases else None
+    try:
+        distinct = sorted(set(speakers))
+    except TypeError:  # mixed types that cannot be ordered
+        distinct = sorted(set(speakers), key=repr)
+    numeric = [x for x in speakers
+               if isinstance(x, (int, float)) and not isinstance(x, bool)]
+    return {
+        "phrase_count": len(phrases),
+        "with_speaker_count": len(speakers),
+        "distinct_speakers": distinct,
+        "speaker_types": sorted({type(x).__name__ for x in speakers}),
+        "min_speaker": min(numeric) if numeric else None,
+        "first_phrase_keys": sorted(first) if isinstance(first, dict) else [],
+    }
 
 
 def check_connectivity(cfg) -> str:

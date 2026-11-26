@@ -17,7 +17,10 @@ from scribe.speech_transcriber import (
     _MultipartReader,
     build_definition,
     cache_path,
+    describe_phrases,
     has_valid_cache,
+    probe_diarization,
+    source_description,
     transcribe_all_speech,
     transcribe_window,
 )
@@ -354,3 +357,97 @@ def test_check_connectivity_ok_and_error_mapping(http):
     http.script += [Resp(404)]
     with pytest.raises(TranscriptionError, match="AIServices"):
         check_connectivity(make_cfg())
+
+
+# -- diarization probe + fingerprint ----------------------------------------
+
+
+def test_describe_phrases_counts_speaker_zero():
+    """The trap: speaker ids start at 0, which is falsy."""
+    d = describe_phrases({"phrases": [{"speaker": 0, "text": "a"}]})
+    assert d["with_speaker_count"] == 1
+    assert d["distinct_speakers"] == [0]
+    assert d["min_speaker"] == 0
+
+
+def test_describe_phrases_mixed_and_values():
+    d = describe_phrases({"phrases": [
+        {"speaker": 2, "text": "a", "channel": 0},
+        {"text": "no speaker"},
+        {"speaker": None},
+        {"speaker": 1},
+        {"speaker": 2},
+    ]})
+    assert d["phrase_count"] == 5
+    assert d["with_speaker_count"] == 3
+    assert d["distinct_speakers"] == [1, 2]
+    assert d["speaker_types"] == ["int"]
+    assert d["min_speaker"] == 1
+    assert d["first_phrase_keys"] == ["channel", "speaker", "text"]
+
+
+@pytest.mark.parametrize("resp", [{}, {"phrases": None}, {"phrases": []}])
+def test_describe_phrases_empty(resp):
+    d = describe_phrases(resp)
+    assert d["phrase_count"] == 0
+    assert d["with_speaker_count"] == 0
+    assert d["distinct_speakers"] == []
+    assert d["min_speaker"] is None
+    assert d["first_phrase_keys"] == []
+
+
+def test_describe_phrases_survives_odd_input():
+    d = describe_phrases({"phrases": ["junk", 5, None, {"speaker": 3}]})
+    assert d["phrase_count"] == 4
+    assert d["with_speaker_count"] == 1
+    assert d["first_phrase_keys"] == []
+    assert describe_phrases(None)["phrase_count"] == 0
+
+
+def test_source_description_mic_never_records_diarization(tmp_path):
+    on = make_cfg(diarization__enabled=True)
+    mic = make_window(tmp_path, stream="mic")
+    sys_ = make_window(tmp_path, stream="sys")
+    assert source_description(mic, on)["diarization"] is False
+    assert source_description(sys_, on)["diarization"] is True
+
+
+def test_source_description_unchanged_when_diarization_off(tmp_path):
+    off = make_cfg()
+    for stream in ("mic", "sys"):
+        desc = source_description(make_window(tmp_path, stream=stream), off)
+        assert desc["diarization"] is False
+        assert desc["max_speakers"] == int(off.diarization.max_speakers)
+        assert set(desc) == {
+            "engine", "api_version", "locale", "diarization", "max_speakers",
+            "phrases", "chunks", "start", "duration_s", "window_minutes",
+            "window_overlap_minutes"}
+
+
+def test_mic_fingerprint_same_whether_diarization_on_or_off(tmp_path):
+    mic = make_window(tmp_path, stream="mic")
+    assert (source_description(mic, make_cfg())
+            == source_description(mic, make_cfg(diarization__enabled=True)))
+
+
+def test_probe_forces_diarization_and_strips_words(tmp_path, http):
+    cfg = make_cfg()  # diarization disabled in config
+    http.script.append(Resp(body={"phrases": [
+        {"speaker": 0, "text": "hi", "words": [{"text": "hi"}]}]}))
+    wav = tmp_path / "probe.wav"
+    wav.write_bytes(b"RIFF fake wav payload")
+
+    out = probe_diarization(cfg, wav)
+
+    assert out == {"phrases": [{"speaker": 0, "text": "hi"}]}
+    body = http.calls[0]["body"]
+    assert b'"diarization": {"enabled": true, "maxSpeakers"' in body
+    assert cfg.diarization.enabled is False  # config not mutated
+
+
+def test_probe_non_ok_raises(tmp_path, http):
+    http.script.append(Resp(status=400, body={"error": "bad"}))
+    wav = tmp_path / "probe.wav"
+    wav.write_bytes(b"RIFF")
+    with pytest.raises(TranscriptionError, match="400"):
+        probe_diarization(make_cfg(), wav)
