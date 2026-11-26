@@ -25,6 +25,7 @@ from pathlib import Path
 import requests
 
 from .chunker import Segment
+from .fsutil import replace_with_retry
 from .envfile import API_KEY_NAMES, resolve_api_key
 
 log = logging.getLogger(__name__)
@@ -134,8 +135,11 @@ def _write_cache_file(path: Path, payload: dict) -> None:
     # Unique temp name + atomic replace, so parallel workers or a crash can
     # never leave a half-written cache file.
     tmp = path.with_suffix(f".json.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        replace_with_retry(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _read_cache(segment: Segment, az: AzureConfig, stamp: bool) -> dict | None:

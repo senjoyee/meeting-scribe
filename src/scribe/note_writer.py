@@ -18,6 +18,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+from .fsutil import replace_with_retry
 from .merger import Utterance, to_transcript_lines
 from .summariser import SECTIONS, extract_sections
 
@@ -177,6 +178,9 @@ def write_note(
         log.info("A note of that name exists; writing %s", path.name)
 
     tmp = path.with_suffix(f"{path.suffix}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(content, encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        tmp.write_text(content, encoding="utf-8")
+        replace_with_retry(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
     return path

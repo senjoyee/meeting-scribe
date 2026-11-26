@@ -14,7 +14,8 @@ Milestone status against `meeting-scribe-spec.md` §9. Last updated 2026-11-26.
 
 **Tests:** 307 passing (22 test files). One test,
 `test_pipeline.py::test_note_path_and_hash_saved_before_status_done`, failed
-once in four full runs and passes on its own — **flaky, not yet investigated**.
+once in four full runs and passes on its own — **was a real bug, now fixed**
+(see "Audit fixes": atomic writes now retry a transient Windows "access denied").
 
 **Still open:** the 8-hour acceptance test (§8, CLAUDE.md ground rule 5) has
 not been run. See "Open decisions" for the rest.
@@ -566,7 +567,7 @@ Still open:
    the §11.3 recommendation of `false`. Revisit now that partial runs keep
    their audio anyway.
 6. **8-hour acceptance test (§8).** Not run yet. All prerequisites exist.
-7. **Flaky pipeline test** (see top of file). Needs a look.
+7. **Flaky pipeline test** — **fixed.** It was a real bug (see Audit fixes).
 
 Done since first listed:
 
@@ -575,6 +576,14 @@ Done since first listed:
 ---
 
 ## Audit fixes (2026-11-25)
+
+**Atomic writes retry on "access denied".** All atomic writes (session.json,
+transcript, note, transcription and summary caches) now go through
+`fsutil.replace_with_retry`. On Windows, antivirus or the Search Indexer can
+briefly hold a freshly written file, so the final rename fails with
+`WinError 5`. The helper retries for up to about 1 second, then re-raises. Found
+because `test_note_path_and_hash_saved_before_status_done` failed intermittently.
+Tests: `tests/test_fsutil.py`.
 
 **Partial transcription no longer looks like success.** Before, if some audio
 segments failed to transcribe (but not all), `process_session` still wrote the

@@ -25,6 +25,7 @@ from pathlib import Path
 from . import costlog
 from .chunker import Segment, build_segments
 from .config import Config
+from .fsutil import replace_with_retry
 from .merger import merge, to_transcript_lines, utterances_from_results
 from .note_writer import (
     build_note, content_sha256, note_filename, reusable_note, write_note,
@@ -328,8 +329,12 @@ def write_transcript(
 
     out_path = session_dir / "transcript.md"
     tmp = out_path.with_suffix(_tmp_suffix(".md"))
-    tmp.write_text("\n".join(lines), encoding="utf-8")
-    os.replace(tmp, out_path)
+    try:
+        tmp.write_text("\n".join(lines), encoding="utf-8")
+        replace_with_retry(tmp, out_path)
+    finally:
+        # If the rename finally failed, do not leave a stray .tmp behind.
+        tmp.unlink(missing_ok=True)
     return out_path
 
 
@@ -340,9 +345,12 @@ def _set_status(session_dir: Path, manifest: dict, status: str) -> None:
     manifest["status"] = status
     path = session_dir / MANIFEST_NAME
     tmp = path.with_suffix(_tmp_suffix())
-    tmp.write_text(json.dumps(manifest, indent=2, ensure_ascii=False),
-                   encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        tmp.write_text(json.dumps(manifest, indent=2, ensure_ascii=False),
+                       encoding="utf-8")
+        replace_with_retry(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def find_latest_session(raw_root: Path) -> Path | None:

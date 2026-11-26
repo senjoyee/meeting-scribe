@@ -21,11 +21,12 @@ import json
 import logging
 import os
 import threading
-import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
+
+from .fsutil import replace_with_retry
 
 Status = Literal[
     "recording", "recorded", "transcribing", "summarising", "done", "failed"
@@ -34,10 +35,6 @@ Status = Literal[
 MANIFEST_NAME = "session.json"
 
 log = logging.getLogger(__name__)
-
-# Windows file-lock contention is brief; 5 tries over ~150 ms clears it.
-_SAVE_RETRIES = 5
-_SAVE_RETRY_DELAY_S = 0.01
 
 
 @dataclass
@@ -206,19 +203,13 @@ class Session:
                     fh.flush()
                     os.fsync(fh.fileno())
 
-                last: OSError | None = None
-                for attempt in range(_SAVE_RETRIES):
-                    try:
-                        os.replace(tmp, self.manifest_path)
-                        return
-                    except PermissionError as exc:  # transient AV/indexer lock
-                        last = exc
-                        time.sleep(_SAVE_RETRY_DELAY_S * (attempt + 1))
-
-                # Out of retries. The audio chunks on disk are the thing that
-                # matters and they are already safe, so log and carry on
-                # rather than take down the recording.
-                log.error("Could not update %s: %s", self.manifest_path, last)
+                try:
+                    replace_with_retry(tmp, self.manifest_path)
+                except PermissionError as exc:
+                    # Out of retries. The audio chunks on disk are the thing
+                    # that matters and they are already safe, so log and carry
+                    # on rather than take down the recording.
+                    log.error("Could not update %s: %s", self.manifest_path, exc)
             finally:
                 # Never leave a stray temp file behind for the pipeline to
                 # trip over.

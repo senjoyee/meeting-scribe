@@ -27,6 +27,7 @@ from pathlib import Path
 import requests
 
 from .envfile import resolve_api_key
+from .fsutil import replace_with_retry
 from .merger import Utterance, to_transcript_lines
 from .transcriber import (
     MAX_ATTEMPTS,
@@ -336,8 +337,11 @@ def summarise(
         body = f"### Part {i} ({rng})\n\n{text}"
         # Cache before continuing: a failure later must not re-bill this block.
         tmp = cache.with_suffix(f".md.{os.getpid()}.{threading.get_ident()}.tmp")
-        tmp.write_text(f"{_CACHE_TAG}{fp} -->\n{body}", encoding="utf-8")
-        os.replace(tmp, cache)
+        try:
+            tmp.write_text(f"{_CACHE_TAG}{fp} -->\n{body}", encoding="utf-8")
+            replace_with_retry(tmp, cache)
+        finally:
+            tmp.unlink(missing_ok=True)
         block_summaries.append(body)
 
     log.info("Reducing %d block summaries into the final note", len(blocks))
