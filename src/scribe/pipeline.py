@@ -347,6 +347,11 @@ def write_utterances(session_dir: Path, utterances) -> Path:
             "speaker": u.speaker,
             "text": u.text,
             "raw_speaker": u.raw_speaker,
+            # Where the phrase came from (None -> null for the whisper path).
+            "stream": u.stream,
+            "window": u.window,
+            "offset_ms": u.offset_ms,
+            "speaker_key": u.speaker_key,
         }
         for u in utterances
     ]

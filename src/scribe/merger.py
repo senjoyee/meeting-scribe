@@ -48,6 +48,21 @@ class Utterance:
     # (None when diarization was off or for the mic). Optional, so existing
     # callers are unaffected.
     raw_speaker: int | str | None = None
+    # Provenance, speech engine only (all None elsewhere). Later steps use
+    # these to group phrases per speaker and to cut an audio clip from the
+    # window WAV, so they must point back at the exact source file.
+    # "sys" or "mic".
+    stream: str | None = None
+    # Window index, i.e. Segment.index. The WAV is
+    # segments_speech/<stream>_win_<window:04d>.wav (the index is counted per
+    # stream, so it is only unique together with `stream`).
+    window: int | None = None
+    # The phrase's raw offsetMilliseconds INSIDE that WAV (before the time
+    # map), so a clip can be cut by seeking straight to it.
+    offset_ms: int | None = None
+    # A speaker identity that is stable across windows. Filled in by a later
+    # step; Azure's own numbers only make sense inside one window.
+    speaker_key: str | None = None
 
     @property
     def duration_s(self) -> float:
@@ -135,7 +150,8 @@ def utterances_from_speech(
             text = (item.get("text") or "").strip()
             if _is_noise(text):
                 continue
-            offset_s = float(item.get("offsetMilliseconds") or 0) / 1000
+            offset_ms = int(item.get("offsetMilliseconds") or 0)
+            offset_s = offset_ms / 1000
             length_s = float(item.get("durationMilliseconds") or 0) / 1000
             start = offset_to_abs(time_map, offset_s)
             if segment.own_start is not None and start < segment.own_start:
@@ -148,7 +164,15 @@ def utterances_from_speech(
                     end=start + timedelta(seconds=length_s),
                     speaker=speaker,
                     text=text,
-                    raw_speaker=item.get("speaker"),
+                    # Only the other people's stream is diarized. Speaker
+                    # numbers can be 0 or start at 1, so never test
+                    # truthiness here.
+                    raw_speaker=(
+                        item.get("speaker") if segment.stream == "sys" else None
+                    ),
+                    stream=segment.stream,
+                    window=segment.index,
+                    offset_ms=offset_ms,
                 )
             )
     return out
@@ -166,6 +190,8 @@ def merge(utterances: list[Utterance]) -> list[Utterance]:
                 prev.text = f"{prev.text} {u.text}".strip()
                 prev.end = max(prev.end, u.end)
                 continue
+        # Provenance fields (stream/window/offset_ms/...) are deliberately not
+        # carried: merged lines are for display only.
         merged.append(
             Utterance(start=u.start, end=u.end, speaker=u.speaker, text=u.text)
         )

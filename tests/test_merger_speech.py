@@ -81,6 +81,42 @@ def test_speaker_labels_and_raw_speaker():
     assert by_text["local"].raw_speaker is None
 
 
+def test_sys_phrases_carry_provenance_and_keep_speaker_zero():
+    w = win("sys", [(0.0, T0)], index=3)
+    out = utterances_from_speech([w], {w.name: {"phrases": [
+        phrase("zero", 1500, speaker=0), phrase("one", 4000, speaker=1)]}})
+    assert [(u.stream, u.window, u.offset_ms, u.raw_speaker) for u in out] == [
+        ("sys", 3, 1500, 0), ("sys", 3, 4000, 1)]
+    assert all(u.speaker_key is None for u in out)
+
+
+def test_mic_phrases_never_get_a_raw_speaker():
+    w = win("mic", [(0.0, T0)], index=2)
+    out = utterances_from_speech([w], {w.name: {"phrases": [
+        phrase("me talking", 700, speaker=1)]}})
+    assert (out[0].stream, out[0].window, out[0].offset_ms) == ("mic", 2, 700)
+    assert out[0].raw_speaker is None
+
+
+def test_offset_ms_is_the_raw_file_offset_not_the_mapped_time():
+    tmap = [(0.0, T0), (60.0, T0 + timedelta(seconds=90))]
+    w = win("sys", tmap)
+    out = utterances_from_speech([w], {w.name: {"phrases": [
+        phrase("after the gap", 65_000)]}})
+    assert out[0].start == T0 + timedelta(seconds=95)
+    assert out[0].offset_ms == 65_000
+
+
+def test_real_diarized_reply_gives_two_speakers():
+    import json
+    data = json.loads((Path(__file__).parent / "fixtures"
+                       / "speech_diarized_tts.json").read_text(encoding="utf-8"))
+    w = win("sys", [(0.0, T0)])
+    out = utterances_from_speech([w], {w.name: data})
+    assert len(out) == 23
+    assert {u.raw_speaker for u in out} == {1, 2}
+
+
 def test_output_feeds_merge_and_transcript_lines_unchanged():
     sys_w = win("sys", [(0.0, T0)])
     mic_w = win("mic", [(0.0, T0)])

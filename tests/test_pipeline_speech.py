@@ -94,6 +94,14 @@ def test_speech_engine_writes_utterances_json(tmp_path, speech_env):
     assert sorted(r["speaker"] for r in rows) == ["Me", "Others"]
     assert {"start", "end", "speaker", "text", "raw_speaker"} <= set(rows[0])
     assert not list(session.glob("utterances.json.*.tmp"))
+    # Provenance keys: stream/window/offset_ms are set, speaker_key is null.
+    assert {"stream", "window", "offset_ms", "speaker_key"} <= set(rows[0])
+    by_stream = {r["stream"]: r for r in rows}
+    assert set(by_stream) == {"sys", "mic"}
+    assert by_stream["sys"]["offset_ms"] == 1000
+    assert isinstance(by_stream["sys"]["window"], int)
+    assert by_stream["sys"]["speaker_key"] is None
+    assert by_stream["mic"]["raw_speaker"] is None
 
 
 def test_one_failed_window_is_partial_and_keeps_audio(tmp_path, speech_env):
