@@ -23,6 +23,7 @@ from .proclock import SessionBusy, session_lock
 from .session import MANIFEST_NAME, load_manifest
 from .speakers import (
     MAX_NAME_LEN, SpeakerMap, clean_name, display_label, names_fp, parse_set,
+    strip_invisible,
 )
 
 log = logging.getLogger(__name__)
@@ -101,7 +102,8 @@ def _default_stop() -> None:
 
 def _why_invalid(raw: str) -> str:
     """Explain in plain English why clean_name refused this text."""
-    text = (raw or "").strip()
+    # Same invisible-character removal as clean_name, so the message matches.
+    text = strip_invisible(raw or "").strip()
     if not text:
         return "That name is empty."
     if len(text) > MAX_NAME_LEN:

@@ -200,6 +200,8 @@ def test_names_fp_is_order_insensitive():
     ("  Albert   Smith ", "Albert Smith"),
     ("x" * 40, "x" * 40),
     ("José", "José"),
+    ("﻿Alex Test", "Alex Test"),   # BOM from piped PowerShell input
+    ("Al​ex", "Alex"),             # zero-width space from pasted text
 ])
 def test_clean_name_accepts(raw, expected):
     assert clean_name(raw) == expected
@@ -208,6 +210,8 @@ def test_clean_name_accepts(raw, expected):
 @pytest.mark.parametrize("raw", [
     "", "   ", "x" * 41, "Al*bert", "[Albert]", "#1", "a`b", "Al\nbert",
     "Al\tbert", "Al\x00bert", "me", "ME", " Others ",
+    "‎﻿",   # only invisible characters -> empty
+    "﻿me",        # reserved name still caught
 ])
 def test_clean_name_rejects(raw):
     assert clean_name(raw) is None

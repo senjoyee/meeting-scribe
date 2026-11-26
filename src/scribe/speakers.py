@@ -219,16 +219,27 @@ def names_fp(names: dict[str, str]) -> str:
     return _fp(sorted(names.items()))
 
 
+def strip_invisible(text: str) -> str:
+    """Remove invisible "format" characters (Unicode category Cf), such as
+    U+FEFF, U+200B and U+200E. Visible text is left alone."""
+    return "".join(c for c in text if unicodedata.category(c) != "Cf")
+
+
 def clean_name(raw: str) -> str | None:
     """Tidy a typed name; None if it is not acceptable.
 
+    Invisible "format" characters (byte-order mark, zero-width space, left-to-
+    right marks and similar) are silently removed first. Piped input and names
+    pasted from Teams or Outlook can carry them, and they would otherwise end
+    up in the note without anyone being able to see them.
+
     Rejected: empty, over 40 characters, control characters (incl. newline),
     any of * [ ] # ` (they would break Markdown), and the reserved labels
-    "me" / "others".
+    "me" / "others". The checks run after the invisible characters are gone.
     """
     if raw is None:
         return None
-    name = raw.strip()
+    name = strip_invisible(raw).strip()
     if not name or len(name) > MAX_NAME_LEN:
         return None
     # Check control chars BEFORE collapsing whitespace, which would hide them.
