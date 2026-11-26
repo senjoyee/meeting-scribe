@@ -11,6 +11,8 @@ import sys
 import threading
 from pathlib import Path
 
+import pytest
+
 from scribe import naming
 from scribe.naming import SaveOutcome
 from scribe.naming_window import NamingForm
@@ -180,3 +182,35 @@ def test_default_save_goes_through_naming_save_names(tmp_path, monkeypatch):
     form._thread.join()
     assert calls == [({"S2": "Beth"}, True)]
     assert form.drain()[-1][0] == "done"
+
+
+# -- the tkinter view (smoke test) ---------------------------------------------
+
+def test_view_shows_an_error_and_does_not_save_an_invalid_name(tmp_path):
+    import tkinter as tk
+
+    from scribe.naming_window import build_view
+
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display available for tkinter")
+    try:
+        saves = []
+        form = make_form(tmp_path,
+                         save=lambda *a, **k: saves.append(a) or SaveOutcome(0))
+        view = build_view(root, form, waiting_more=2)
+        root.update()
+        # S1 has a clip, S2 does not.
+        assert str(view.play_buttons["S1"].cget("text")) == "Play"
+        assert str(view.play_buttons["S2"].cget("text")) == "No clip"
+        assert "disabled" in str(view.play_buttons["S2"].cget("state"))
+
+        view.vars["S1"].set("bad*name")
+        assert view.on_save() is False
+        root.update()
+        assert view.error_labels["S1"].cget("text")
+        assert view.error_labels["S2"].cget("text") == ""
+        assert saves == [] and form.busy is False
+    finally:
+        root.destroy()
