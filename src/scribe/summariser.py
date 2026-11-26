@@ -52,17 +52,25 @@ SECTIONS = ("Summary", "Key points", "Decisions", "Action items", "Open question
 # Verbatim from spec §5.6, plus an explicit heading-level instruction so the
 # output drops straight into the §7 template without post-processing.
 SYSTEM_PROMPT = """\
-You are producing meeting notes from a transcript. The transcript labels the \
-note-taker as "Me" and everyone else as "Others". Be faithful to the \
-transcript; never invent facts, names, or commitments. If something is \
+You are producing meeting notes from a transcript. The note-taker is "Me". \
+Other people appear in one of three ways: by a name (the note-taker named \
+them), as "Speaker 1", "Speaker 2" and so on (an automatic label for one \
+distinct remote voice), or as "Others" (remote voices that were not \
+identified, or were too brief to separate). Speaker labels come from \
+automatic voice separation and may occasionally be wrong (two people merged, \
+or one person split in two), so do not draw conclusions from who-said-what \
+alone when the content contradicts it. Use the labels exactly as written \
+when attributing; do not invent real names for "Speaker N". Be faithful to \
+the transcript; never invent facts, names, or commitments. If something is \
 unclear, list it under Open questions rather than guessing.
 Return Markdown with exactly these sections: **Summary** (3-6 sentences), \
 **Key points** (bullets), **Decisions** (bullets; "None recorded" if empty), \
 **Action items** (bullets as `- [ ] owner - action - due date if stated`), \
 **Open questions** (bullets).
-For action-item owners, use names or teams mentioned in the conversation \
-itself. If ownership was not stated, write "unassigned" - do not guess who a \
-voice belongs to.
+For action-item owners, use a name or team mentioned in the conversation \
+itself, or the speaker's label ("Me", a name, or "Speaker N") ONLY if that \
+speaker clearly committed to the task themselves. Otherwise write \
+"unassigned". Never use "Others" as an owner.
 
 Format each section as a level-2 Markdown heading exactly as written above, \
 for example "## Summary". Output nothing before the first heading and nothing \
@@ -87,6 +95,7 @@ Rules:
 so where it matters (for example "decision at 14:20 superseded at 16:05").
 - Drop open questions that were answered in a later part.
 - Never invent facts, names, or commitments that do not appear in the parts.
+- Keep speaker labels ("Me", names, "Speaker N", "Others") and action-item owners exactly as written in the parts. Do not merge "Speaker N" into a real name or guess who they are. An owner that is "unassigned" stays "unassigned". Never use "Others" as an owner.
 
 Return Markdown with exactly these level-2 sections: "## Summary" (3-6 \
 sentences covering the whole meeting), "## Key points", "## Decisions" \

@@ -11,6 +11,7 @@ a half-written file appear in the vault and index it.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import threading
@@ -55,12 +56,23 @@ def build_note(
     utterances: list[Utterance],
     include_transcript: bool,
     warning: str | None = None,
+    info: str | None = None,
+    speakers: list[str] | None = None,
 ) -> str:
     """Render the §7 template.
 
     `warning` is an optional one-line notice shown right under the title. The
     pipeline uses it to flag a note built from incomplete transcription, so
     nobody mistakes a note with a hole in it for the whole meeting.
+
+    `info` is an optional one-line friendly hint (for example "run scribe
+    name-speakers"), shown as an Obsidian info box right after the warning, if
+    any. A newline in it is flattened to a space so the box stays one line.
+
+    `speakers` is an optional list of speaker names, written as a `speakers:`
+    frontmatter line so Obsidian/Dataview can search by who was there. It is
+    OUTPUT ONLY: we never read it back. The real names live in session.json,
+    so editing this line in the note changes nothing.
     """
     duration_min = (
         (end - start).total_seconds() / 60 if end else 0.0
@@ -76,6 +88,13 @@ def build_note(
         f"duration_min: {duration_min:.0f}",
         "source: meeting-scribe",
         "tags: [meeting]",
+    ]
+    if speakers:
+        # json.dumps gives safe quoting (e.g. a name containing a quote mark);
+        # ensure_ascii=False keeps names like "Zoë" readable.
+        quoted = ", ".join(json.dumps(n, ensure_ascii=False) for n in speakers)
+        lines.append(f"speakers: [{quoted}]")
+    lines += [
         "---",
         "",
         f"# {display_title}",
@@ -85,6 +104,11 @@ def build_note(
     if warning:
         # Obsidian callout syntax: renders as a highlighted warning box.
         lines += [f"> [!warning] {warning}", ""]
+
+    if info:
+        # Same callout syntax, but the friendly "info" style.
+        flat = info.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
+        lines += [f"> [!info] {flat}", ""]
 
     sections = extract_sections(summary_markdown)
     if "" in sections:

@@ -223,3 +223,53 @@ def test_missing_hash_or_path_is_not_reusable(tmp_path):
     first = write_note(tmp_path, "n.md", "x")
     assert reusable_note(tmp_path, str(first), None) is None
     assert reusable_note(tmp_path, None, "abc") is None
+
+
+# -- info box and speakers line (speaker naming) -----------------------------
+
+
+def test_new_arguments_default_to_unchanged_output():
+    plain = build_note("T", T0, T1, SUMMARY, [], False)
+    explicit = build_note("T", T0, T1, SUMMARY, [], False,
+                          warning=None, info=None, speakers=None)
+    assert plain == explicit
+    assert "[!info]" not in plain
+    assert "speakers:" not in plain
+
+
+def test_info_is_shown_as_an_info_callout_before_the_sections():
+    note = build_note("T", T0, T1, SUMMARY, [], False, info="Run scribe name-speakers")
+    lines = note.splitlines()
+    assert lines[lines.index("# T") + 2] == "> [!info] Run scribe name-speakers"
+    assert lines[lines.index("# T") + 3] == ""
+    assert note.index("[!info]") < note.index("## Summary")
+
+
+def test_info_comes_right_after_the_warning():
+    note = build_note("T", T0, T1, SUMMARY, [], False,
+                      warning="Incomplete", info="Name the speakers")
+    lines = note.splitlines()
+    i = lines.index("# T")
+    assert lines[i + 2] == "> [!warning] Incomplete"
+    assert lines[i + 4] == "> [!info] Name the speakers"
+
+
+def test_newline_in_info_is_flattened_to_a_space():
+    note = build_note("T", T0, T1, SUMMARY, [], False, info="line one\nline two")
+    assert "> [!info] line one line two" in note.splitlines()
+
+
+def test_speakers_line_follows_tags_and_is_json_quoted():
+    note = build_note("T", T0, T1, SUMMARY, [], False,
+                      speakers=["Albert", 'Al "Big" Bo', "Zoë", "Speaker 2"])
+    lines = note.splitlines()
+    i = lines.index("tags: [meeting]")
+    assert lines[i + 1] == (
+        'speakers: ["Albert", "Al \\"Big\\" Bo", "Zoë", "Speaker 2"]')
+    assert lines[i + 2] == "---"
+
+
+def test_empty_or_missing_speakers_adds_no_line():
+    assert "speakers:" not in build_note("T", T0, T1, SUMMARY, [], False, speakers=[])
+    assert build_note("T", T0, T1, SUMMARY, [], False, speakers=[]) == \
+        build_note("T", T0, T1, SUMMARY, [], False)

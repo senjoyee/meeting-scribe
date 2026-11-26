@@ -284,3 +284,27 @@ def test_headerless_legacy_block_is_re_summarised(tmp_path, calls):
     calls.clear()
     summarise(utts(120), FakeCfg(budget=10, block_minutes=30), tmp_path)
     assert len(calls) == 2  # block 2 again + reduce
+
+
+# -- speaker labels in the prompt (speaker naming) ---------------------------
+
+
+def test_prompt_explains_speaker_labels_and_owner_rule():
+    from scribe.summariser import MAP_SYSTEM_PROMPT, SYSTEM_PROMPT
+
+    for prompt in (SYSTEM_PROMPT, MAP_SYSTEM_PROMPT):
+        for word in ('"Me"', '"Speaker 1"', '"Others"', '"unassigned"',
+                     'Never use "Others" as an owner'):
+            assert word in prompt
+        for section in SECTIONS:
+            assert f"**{section}**" in prompt
+        assert 'level-2 Markdown heading exactly as written above' in prompt
+        assert "never invent facts" in prompt
+
+
+def test_reduce_prompt_protects_speaker_labels_and_owners():
+    from scribe.summariser import REDUCE_SYSTEM_PROMPT
+
+    assert '"Speaker N"' in REDUCE_SYSTEM_PROMPT
+    assert '"unassigned"' in REDUCE_SYSTEM_PROMPT
+    assert 'Never use "Others" as an owner' in REDUCE_SYSTEM_PROMPT
