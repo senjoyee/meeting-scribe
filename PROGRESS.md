@@ -723,7 +723,7 @@ already transcribed" and uploaded nothing.
 Summary then ran on `gpt-6-luna` (see "Deployments actually available"): one
 call, 9,500 tokens, all five §7 sections present.
 
-## Speaker naming, Phase 1b — speaker labels on `sys` (in progress)
+## Speaker naming, Phase 1b — speaker labels on `sys` (done)
 
 Plan approved 2026-11-26 with these choices: unnamed speaker clips kept up to
 14 days then swept; in `name-speakers` Enter replays a clip and `-` skips;
@@ -755,3 +755,8 @@ mono, locale en-GB. Cost about £0.01.
 
 Caveat: TTS voices are far easier to tell apart than real people on a Teams
 call. Real accuracy is checked in Step 10.
+
+- Step 9: `diarization.enabled: true` is now the shipped default in config.yaml.
+- Step 10 (live test, 2026-11-26, scratch copy of the 32-min meeting of 2026-07-28): 2 uploads, 64.3 billable minutes, 5 remote speakers found (none folded into Others), 8-second clips cut, note shows the info callout and `speakers:` frontmatter. `name-speakers` saved 2 names, deleted the clips, and rebuilt the transcript and note with the names.
+- Found in the live test: a byte-order mark from piped PowerShell input got into a name; `clean_name` now strips invisible characters.
+- Open: check Azure Cost Management to see whether diarization is billed as an add-on.

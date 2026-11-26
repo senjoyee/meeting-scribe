@@ -38,9 +38,12 @@ azure_speech:
   window_overlap_minutes: 0            # reserved for later; keep 0 (0-10, less than window)
   request_timeout_s: 900
 
-# Who-spoke-when labels for the remote side. Not wired up yet (Phase 1b).
+# Who-spoke-when labels for the remote side (the people you hear, not you).
+# Azure numbers each remote voice "Speaker 1", "Speaker 2"...; run
+# `scribe name-speakers` after a meeting to give them real names.
+# Set false to show all remote voices as "Others" (saves the diarization cost).
 diarization:
-  enabled: false
+  enabled: true
   max_speakers: 8                      # a hint, 2-35
   min_speaker_seconds: 5               # less talk than this is labelled "Others"
 

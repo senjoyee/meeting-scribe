@@ -126,12 +126,12 @@ def test_speech_defaults_match_the_design(tmp_path):
     assert c.diarization.min_speaker_seconds == 5
 
 
-def test_shipped_config_has_diarization_off_and_speech_engine(tmp_path):
+def test_shipped_config_has_diarization_on_and_speech_engine(tmp_path):
     from scribe.config import repo_config_path
 
     c = load_config(repo_config_path())
     assert c.transcription.engine == "azure_speech"
-    assert c.diarization.enabled is False
+    assert c.diarization.enabled is True
 
 
 def test_engine_can_be_switched_back_to_whisper(tmp_path):
