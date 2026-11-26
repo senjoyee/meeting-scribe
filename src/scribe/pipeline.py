@@ -29,7 +29,7 @@ from .clips import delete_clips, pick_clip, sweep_old_clips, write_clip
 from .config import Config
 from .fsutil import replace_with_retry
 from .merger import (
-    merge, to_transcript_lines, utterances_from_results, utterances_from_speech,
+    Utterance, merge, to_transcript_lines, utterances_from_results, utterances_from_speech,
 )
 from .note_writer import (
     build_note, content_sha256, note_filename, reusable_note, write_note,
@@ -433,6 +433,108 @@ def _summarise_and_write_note(
     manifest["note_speaker_names_fp"] = names_fp(names)
     _set_status(session_dir, manifest, manifest.get("status") or "summarising")
     return note_path, summary
+
+
+@dataclass
+class RebuildResult:
+    """What `rebuild_note` did, so the caller can tell the user plainly."""
+
+    note_path: Path
+    # False when the old note had been edited by the user (so a new "(2)"
+    # copy was written beside it) or when there was no earlier note at all.
+    replaced_in_place: bool
+
+
+_NO_LABELS_MSG = (
+    "{name} was processed before speaker labels existed; "
+    "re-run `scribe process` first"
+)
+
+
+def load_utterances(session_dir: Path) -> list[Utterance]:
+    """Read utterances.json back into Utterance objects.
+
+    Keys added in later versions (stream, window, offset_ms, speaker_key) are
+    optional, so files written by older versions still load.
+    """
+    session_dir = Path(session_dir)
+    path = session_dir / "utterances.json"
+    try:
+        rows = json.loads(path.read_text(encoding="utf-8"))
+        return [
+            Utterance(
+                start=datetime.fromisoformat(r["start"]),
+                end=datetime.fromisoformat(r["end"]),
+                speaker=r["speaker"],
+                text=r["text"],
+                raw_speaker=r.get("raw_speaker"),
+                stream=r.get("stream"),
+                window=r.get("window"),
+                offset_ms=r.get("offset_ms"),
+                speaker_key=r.get("speaker_key"),
+            )
+            for r in rows
+        ]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise PipelineError(_NO_LABELS_MSG.format(name=session_dir.name)) from exc
+
+
+def rebuild_note_locked(
+    session_dir: Path, cfg: Config, manifest: dict
+) -> RebuildResult:
+    """Rebuild transcript and note with the saved speaker names (caller holds the lock).
+
+    Uses only utterances.json and session.json: no audio and no Azure Speech
+    call, so it still works after the raw audio has been deleted. It does not
+    change the status and does not add a costs.csv row (the extra summary
+    tokens are only logged), so renaming never distorts the cost history.
+    """
+    session_dir = Path(session_dir)
+    if not manifest.get("speaker_map"):
+        raise PipelineError(_NO_LABELS_MSG.format(name=session_dir.name))
+    smap = SpeakerMap.from_dict(manifest["speaker_map"])
+    names = manifest.get("speaker_names") or {}
+
+    utterances = merge(apply_names(load_utterances(session_dir), smap, names))
+    if not utterances:
+        raise PipelineError("There is no transcript text to rebuild the note from.")
+
+    write_transcript(session_dir, manifest, utterances,
+                     float(manifest.get("billable_minutes") or 0))
+
+    # Look up the old note BEFORE writing, so we can say afterwards whether it
+    # was replaced in place or a "(2)" copy was needed (user had edited it).
+    folder = (cfg.output or {}).get("folder")
+    previous = None
+    if folder and "<" not in str(folder):
+        previous = reusable_note(
+            Path(folder), manifest.get("note_path"), manifest.get("note_sha256")
+        )
+
+    note_path, summary = _summarise_and_write_note(
+        session_dir, cfg, manifest, utterances, smap, names
+    )
+    log.info("Rename summary token usage (not added to costs.csv): %s",
+             summary.usage)
+    return RebuildResult(
+        note_path=note_path,
+        replaced_in_place=previous is not None and Path(note_path) == Path(previous),
+    )
+
+
+def rebuild_note(session_dir: Path, cfg: Config) -> RebuildResult:
+    """Rebuild the note for one session, taking the session lock first."""
+    session_dir = Path(session_dir)
+    manifest_path = session_dir / MANIFEST_NAME
+    if not manifest_path.exists():
+        raise PipelineError(f"No {MANIFEST_NAME} in {session_dir}")
+    try:
+        with session_lock(session_dir):
+            # Load inside the lock so we never act on a stale manifest.
+            manifest = load_manifest(manifest_path)
+            return rebuild_note_locked(session_dir, cfg, manifest)
+    except SessionBusy as exc:
+        raise PipelineError(str(exc)) from exc
 
 
 def _handle_audio_retention(session_dir: Path, out: dict) -> None:
