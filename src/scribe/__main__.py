@@ -109,7 +109,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     names.add_argument(
         "--no-play", action="store_true",
-        help="do not play the voice clips; just ask for names",
+        help="do not play the voice clips; just ask for names "
+             "(ignored with --window)",
+    )
+    names.add_argument(
+        "--window", action="store_true",
+        help="open a window instead of asking questions in the terminal",
     )
 
     return p
@@ -140,6 +145,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     setup_logging(verbose=args.verbose)
+
+    # --set means "no questions, no screen"; a window would contradict it.
+    if args.command == "name-speakers" and args.window and args.set_items:
+        parser.error("--set cannot be used together with --window")
 
     # Secrets live in the environment (NFR-2); a .env file is a convenient way
     # to populate it. Real environment variables take precedence.
@@ -216,6 +225,17 @@ def main(argv: list[str] | None = None) -> int:
         cfg = load_config(args.config)
     except ConfigError as exc:
         log.error("Config error: %s", exc)
+        if args.command == "name-speakers" and args.window:
+            # Started from the tray (no console): a message box is the only
+            # way the user can see what is wrong.
+            try:
+                from .naming_window import show_message
+
+                show_message("Meeting Scribe",
+                             f"The settings file has a problem: {exc}",
+                             error=True)
+            except Exception:  # noqa: BLE001 - e.g. no screen; the log has it
+                log.warning("Could not show the config error in a window.")
         return 2
 
     if args.command == "devices":
@@ -302,6 +322,21 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "name-speakers":
         from . import naming
         from .paths import raw_dir
+
+        if args.window:
+            from . import naming_window
+
+            if args.folder:
+                return naming_window.run_window(
+                    Path(args.folder), cfg, waiting_more=0)
+            found = naming.find_unnamed_sessions(raw_dir())
+            if not found:
+                naming_window.show_message(
+                    "Meeting Scribe",
+                    "No meetings are waiting for speaker names.")
+                return 0
+            return naming_window.run_window(
+                found[0], cfg, waiting_more=len(found) - 1)
 
         if args.folder:
             folder = Path(args.folder)

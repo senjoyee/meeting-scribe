@@ -253,3 +253,59 @@ def test_status_labels_meetings_whose_note_was_not_rebuilt(
     assert ("2026-07-02T100000 (2 speakers) "
             "(names saved, note not updated yet)") in out
     assert "2026-07-01T100000 (2 speakers)\n" in out
+
+
+# -- name-speakers --window ----------------------------------------------------
+
+def _fake_window(monkeypatch):
+    seen = {"messages": []}
+
+    def fake_run(folder, cfg, waiting_more=0):
+        seen.update(folder=folder, waiting_more=waiting_more)
+        return 5
+
+    monkeypatch.setattr("scribe.naming_window.run_window", fake_run)
+    monkeypatch.setattr(
+        "scribe.naming_window.show_message",
+        lambda title, text, error=False: seen["messages"].append(text))
+    monkeypatch.setattr(
+        "scribe.naming.run",
+        lambda *a, **k: pytest.fail("the terminal flow must not run"))
+    return seen
+
+
+def test_window_with_a_folder_dispatches(tmp_path, monkeypatch):
+    seen = _fake_window(monkeypatch)
+    code = main(["--config", _write_cfg(tmp_path), "name-speakers",
+                 "--window", str(tmp_path / "x")])
+    assert code == 5
+    assert seen["folder"] == tmp_path / "x" and seen["waiting_more"] == 0
+
+
+def test_window_without_a_folder_picks_the_newest(tmp_path, monkeypatch):
+    raw = tmp_path / "raw"
+    _waiting_session(raw, "2026-07-01T100000")
+    _waiting_session(raw, "2026-07-02T100000")
+    newest = _waiting_session(raw, "2026-07-03T100000")
+    monkeypatch.setattr("scribe.paths.raw_dir", lambda: raw)
+    seen = _fake_window(monkeypatch)
+    code = main(["--config", _write_cfg(tmp_path), "name-speakers", "--window"])
+    assert code == 5
+    assert seen["folder"] == newest and seen["waiting_more"] == 2
+
+
+def test_window_with_nothing_waiting_shows_a_message(tmp_path, monkeypatch):
+    monkeypatch.setattr("scribe.paths.raw_dir", lambda: tmp_path / "raw")
+    seen = _fake_window(monkeypatch)
+    code = main(["--config", _write_cfg(tmp_path), "name-speakers", "--window"])
+    assert code == 0
+    assert seen["messages"] == ["No meetings are waiting for speaker names."]
+    assert "folder" not in seen
+
+
+def test_set_and_window_together_are_rejected(tmp_path, monkeypatch):
+    _fake_window(monkeypatch)
+    with pytest.raises(SystemExit) as exc:
+        main(["--config", _write_cfg(tmp_path), "name-speakers",
+              "--window", "--set", "S1=Albert"])
+    assert exc.value.code == 2
