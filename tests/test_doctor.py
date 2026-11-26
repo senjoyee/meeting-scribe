@@ -136,3 +136,29 @@ def test_all_ok_reports_success(capsys):
 def test_fixes_are_not_printed_for_passing_checks(capsys):
     report([Check("A", Level.OK, "fine", "should not appear")])
     assert "should not appear" not in capsys.readouterr().out
+
+
+# -- azure checks pick the probe for the configured engine -------------------
+
+def test_doctor_azure_option_probes_speech_when_that_is_the_engine(monkeypatch):
+    from types import SimpleNamespace
+
+    from scribe import doctor
+
+    cfg = FakeCfg()
+    cfg.transcription = SimpleNamespace(engine="azure_speech")
+    monkeypatch.setattr(doctor, "_config", lambda: (Check("Config", Level.OK, "x"), cfg))
+    monkeypatch.setattr(doctor, "_devices", lambda: Check("Audio devices", Level.OK, ""))
+    monkeypatch.setattr(doctor, "_api_key", lambda: Check("API key", Level.OK, ""))
+    monkeypatch.setattr(doctor, "_vault", lambda c: Check("Notes folder", Level.OK, ""))
+    monkeypatch.setattr(doctor, "_disk", lambda: Check("Disk space", Level.OK, ""))
+    monkeypatch.setattr(doctor, "_autostart", lambda: Check("Autostart", Level.OK, ""))
+    monkeypatch.setattr("scribe.speech_transcriber.check_connectivity",
+                        lambda c: "OK - speech stub")
+
+    names = [c.name for c in doctor.run_checks(check_azure=True)]
+    assert "Azure Speech reachable" in names
+    assert "Azure reachable" not in names
+    # Without the option, no live call is made.
+    assert "Azure Speech reachable" not in [
+        c.name for c in doctor.run_checks(check_azure=False)]

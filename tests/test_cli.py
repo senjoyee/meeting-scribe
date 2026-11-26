@@ -16,7 +16,8 @@ import pytest
 from scribe.__main__ import build_parser, main
 
 COMMANDS = (
-    "record", "devices", "process", "check-azure", "tray", "status",
+    "record", "devices", "process", "check-azure", "check-speech", "tray",
+    "status",
     "costs", "init-config",
 )
 
@@ -80,3 +81,31 @@ def test_help_exits_cleanly(capsys):
 def test_bad_config_path_returns_an_error_code(tmp_path):
     """A missing config must be a clean exit code, not a traceback."""
     assert main(["--config", str(tmp_path / "nope.yaml"), "devices"]) == 2
+
+
+# -- check-speech ----------------------------------------------------------
+
+def _write_cfg(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "azure_openai:\n  endpoint: https://example.openai.azure.com\n",
+        encoding="utf-8",
+    )
+    return str(path)
+
+
+def test_check_speech_prints_ok_and_exits_zero(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("scribe.speech_transcriber.check_connectivity",
+                        lambda cfg: "OK - stub")
+    assert main(["--config", _write_cfg(tmp_path), "check-speech"]) == 0
+    assert "OK - stub" in capsys.readouterr().out
+
+
+def test_check_speech_failure_exits_one(tmp_path, monkeypatch):
+    from scribe.transcriber import AuthError
+
+    def boom(cfg):
+        raise AuthError("key rejected")
+
+    monkeypatch.setattr("scribe.speech_transcriber.check_connectivity", boom)
+    assert main(["--config", _write_cfg(tmp_path), "check-speech"]) == 1

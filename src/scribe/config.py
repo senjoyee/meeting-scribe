@@ -27,9 +27,45 @@ class CaptureConfig:
     min_free_disk_gb_stop: float = 1.0
 
 
+ENGINES = ("azure_speech", "azure_openai")
+
+
+@dataclass
+class TranscriptionConfig:
+    # Which service turns audio into text. `azure_openai` is the old whisper
+    # path, which Azure retires on 2026-12-15; kept so it can be switched back
+    # to while it still works.
+    engine: str = "azure_speech"
+
+
+@dataclass
+class AzureSpeechConfig:
+    # Blank means "use azure_openai.endpoint" (same Azure resource).
+    endpoint: str = ""
+    api_version: str = "2025-10-15"
+    locale: str = "en-GB"
+    # Fast transcription takes up to 5 h per request, so audio is uploaded in
+    # long windows rather than ~8-minute segments.
+    window_minutes: float = 120
+    # Phase 3 only: how much neighbouring windows share. 0 = no overlap.
+    window_overlap_minutes: float = 3
+    request_timeout_s: float = 900
+
+
+@dataclass
+class DiarizationConfig:
+    # Diarization = labelling who spoke. Arrives in Phase 1b.
+    enabled: bool = True
+    max_speakers: int = 8          # a hint to the service, not a hard count
+    min_speaker_seconds: float = 5  # less talk than this folds into "Others"
+
+
 @dataclass
 class Config:
     capture: CaptureConfig = field(default_factory=CaptureConfig)
+    transcription: TranscriptionConfig = field(default_factory=TranscriptionConfig)
+    azure_speech: AzureSpeechConfig = field(default_factory=AzureSpeechConfig)
+    diarization: DiarizationConfig = field(default_factory=DiarizationConfig)
     # v0.1 only consumes `capture`. The remaining sections are kept as raw
     # dicts so nothing is lost on load/save, and get typed as each milestone
     # starts using them.
@@ -38,6 +74,18 @@ class Config:
     output: dict[str, Any] = field(default_factory=dict)
     ui: dict[str, Any] = field(default_factory=dict)
     source_path: Path | None = None
+
+    @property
+    def effective_speech_endpoint(self) -> str:
+        """The Speech endpoint to call: its own if set, else the OpenAI one.
+
+        Both services usually live on one Azure AI Services resource, so a
+        blank `azure_speech.endpoint` reuses `azure_openai.endpoint`.
+        """
+        own = (self.azure_speech.endpoint or "").strip()
+        if own:
+            return own.rstrip("/")
+        return str(self.azure_openai.get("endpoint") or "").strip().rstrip("/")
 
 
 CONFIG_NAME = "config.yaml"
@@ -112,6 +160,9 @@ def load_config(path: Path | str | None = None) -> Config:
 
     cfg = Config(
         capture=cap,
+        transcription=_load_transcription(raw),
+        azure_speech=_load_azure_speech(raw),
+        diarization=_load_diarization(raw),
         azure_openai=raw.get("azure_openai") or {},
         pipeline=raw.get("pipeline") or {},
         output=raw.get("output") or {},
@@ -121,6 +172,107 @@ def load_config(path: Path | str | None = None) -> Config:
     _validate_pipeline(cfg.pipeline)
     _validate_ui(cfg.ui)
     return cfg
+
+
+def _section(raw: dict[str, Any], name: str) -> dict[str, Any]:
+    value = raw.get(name)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ConfigError(f"`{name}:` must be a mapping")
+    return value
+
+
+def _num(section: dict[str, Any], name: str, key: str, default: float) -> float:
+    """Numeric setting that falls back only when absent or null (never 0)."""
+    value = section.get(key)
+    if value is None:
+        return float(default)
+    if isinstance(value, bool):
+        raise ConfigError(f"{name}.{key} must be a number (got {value!r})")
+    try:
+        return float(value)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{name}.{key} must be a number (got {value!r})") from exc
+
+
+def _load_transcription(raw: dict[str, Any]) -> TranscriptionConfig:
+    sec = _section(raw, "transcription")
+    engine = sec.get("engine")
+    engine = TranscriptionConfig.engine if engine is None else str(engine).strip()
+    if engine not in ENGINES:
+        raise ConfigError(
+            f"transcription.engine must be one of {', '.join(ENGINES)} "
+            f"(got {engine!r})"
+        )
+    return TranscriptionConfig(engine=engine)
+
+
+def _load_azure_speech(raw: dict[str, Any]) -> AzureSpeechConfig:
+    sec = _section(raw, "azure_speech")
+    d = AzureSpeechConfig()
+    name = "azure_speech"
+
+    def text(key: str, default: str) -> str:
+        value = sec.get(key)
+        return default if value is None else str(value).strip()
+
+    locale = text("locale", d.locale)
+    if not locale:
+        raise ConfigError("azure_speech.locale must not be empty")
+
+    window = _num(sec, name, "window_minutes", d.window_minutes)
+    if not 10 <= window <= 240:
+        raise ConfigError(
+            f"azure_speech.window_minutes must be between 10 and 240 (got {window:g})"
+        )
+    overlap = _num(sec, name, "window_overlap_minutes", d.window_overlap_minutes)
+    if not 0 <= overlap <= 10:
+        raise ConfigError(
+            f"azure_speech.window_overlap_minutes must be between 0 and 10 "
+            f"(got {overlap:g})"
+        )
+    if overlap >= window:
+        raise ConfigError(
+            f"azure_speech.window_overlap_minutes ({overlap:g}) must be smaller "
+            f"than window_minutes ({window:g})"
+        )
+    timeout = _num(sec, name, "request_timeout_s", d.request_timeout_s)
+    if timeout <= 0:
+        raise ConfigError(
+            f"azure_speech.request_timeout_s must be above 0 (got {timeout:g})"
+        )
+    return AzureSpeechConfig(
+        endpoint=text("endpoint", d.endpoint),
+        api_version=text("api_version", d.api_version) or d.api_version,
+        locale=locale,
+        window_minutes=window,
+        window_overlap_minutes=overlap,
+        request_timeout_s=timeout,
+    )
+
+
+def _load_diarization(raw: dict[str, Any]) -> DiarizationConfig:
+    sec = _section(raw, "diarization")
+    d = DiarizationConfig()
+    name = "diarization"
+    enabled = sec.get("enabled")
+    max_speakers = _num(sec, name, "max_speakers", d.max_speakers)
+    if not 2 <= max_speakers <= 35 or max_speakers != int(max_speakers):
+        raise ConfigError(
+            f"diarization.max_speakers must be a whole number between 2 and 35 "
+            f"(got {max_speakers:g})"
+        )
+    min_secs = _num(sec, name, "min_speaker_seconds", d.min_speaker_seconds)
+    if min_secs < 0:
+        raise ConfigError(
+            f"diarization.min_speaker_seconds must not be negative (got {min_secs:g})"
+        )
+    return DiarizationConfig(
+        enabled=d.enabled if enabled is None else bool(enabled),
+        max_speakers=int(max_speakers),
+        min_speaker_seconds=min_secs,
+    )
 
 
 def _validate_capture(cap: CaptureConfig) -> None:

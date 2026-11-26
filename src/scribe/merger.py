@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from .chunker import Segment
+from .windows import offset_to_abs
 
 log = logging.getLogger(__name__)
 
@@ -43,6 +44,10 @@ class Utterance:
     end: datetime
     speaker: str
     text: str
+    # Speech engine only: the service's own speaker number for this phrase
+    # (None when diarization was off or for the mic). Optional, so existing
+    # callers are unaffected.
+    raw_speaker: int | str | None = None
 
     @property
     def duration_s(self) -> float:
@@ -105,6 +110,47 @@ def utterances_from_results(
                         text=text,
                     )
                 )
+    return out
+
+
+def utterances_from_speech(
+    segments: list[Segment], results: dict[str, dict]
+) -> list[Utterance]:
+    """Convert Azure Speech responses into absolutely-timed utterances.
+
+    Each phrase has `offsetMilliseconds` / `durationMilliseconds` inside the
+    window file. The offset goes through the window's time map (not
+    "window start + offset") so a gap between capture chunks cannot shift the
+    text. Only phrases that START inside the window's own range are kept, so
+    when windows overlap each moment of the call comes from exactly one.
+    """
+    out: list[Utterance] = []
+    for segment in segments:
+        result = results.get(segment.name)
+        if not result:
+            continue
+        speaker = SPEAKER_OTHERS if segment.stream == "sys" else SPEAKER_ME
+        time_map = segment.time_map or [(0.0, segment.start_abs)]
+        for item in result.get("phrases") or []:
+            text = (item.get("text") or "").strip()
+            if _is_noise(text):
+                continue
+            offset_s = float(item.get("offsetMilliseconds") or 0) / 1000
+            length_s = float(item.get("durationMilliseconds") or 0) / 1000
+            start = offset_to_abs(time_map, offset_s)
+            if segment.own_start is not None and start < segment.own_start:
+                continue
+            if segment.own_end is not None and start >= segment.own_end:
+                continue
+            out.append(
+                Utterance(
+                    start=start,
+                    end=start + timedelta(seconds=length_s),
+                    speaker=speaker,
+                    text=text,
+                    raw_speaker=item.get("speaker"),
+                )
+            )
     return out
 
 

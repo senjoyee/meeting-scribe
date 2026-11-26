@@ -17,10 +17,32 @@ azure_openai:
   # timestamps - and the merger (§5.5) builds the Me/Others timeline entirely
   # from those. Verified against the live endpoint 2026-07-28.
   audio_deployment: "whisper"
-  # Deployments actually present on this resource: gpt-5.4, gpt-5.4-mini,
-  # gpt-5.4-nano, gpt-5.6-luna, DeepSeek-V4-Flash.
-  chat_deployment: "gpt-5.4"
+  # Chat deployments present on this resource (checked 2026-11-26): gpt-6-luna,
+  # gpt-6-sol, gpt-6-astra, gpt-6.1-sol. gpt-5.4 was removed some time after
+  # 2026-09-01, which broke summaries until this was changed.
+  chat_deployment: "gpt-6-luna"
   auth: "api_key"                      # api_key | entra_id
+
+# Which service turns audio into text. whisper (azure_openai) retires on
+# 2026-12-15, so azure_speech is the default. Switch back to azure_openai only
+# while whisper still works.
+transcription:
+  engine: "azure_speech"               # azure_speech | azure_openai
+
+# Azure AI Speech "fast transcription". Uses the same Azure resource.
+azure_speech:
+  endpoint: ""                         # blank = reuse azure_openai.endpoint
+  api_version: "2025-10-15"
+  locale: "en-GB"
+  window_minutes: 120                  # audio uploaded in windows this long (10-240)
+  window_overlap_minutes: 0            # reserved for later; keep 0 (0-10, less than window)
+  request_timeout_s: 900
+
+# Who-spoke-when labels for the remote side. Not wired up yet (Phase 1b).
+diarization:
+  enabled: false
+  max_speakers: 8                      # a hint, 2-35
+  min_speaker_seconds: 5               # less talk than this is labelled "Others"
 
 capture:
   chunk_seconds: 60

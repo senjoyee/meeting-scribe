@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from scribe.config import Config
+from scribe.config import Config, TranscriptionConfig
 from scribe.pipeline import process_session
 from scribe.transcriber import TranscriptionError, cache_path
 
@@ -85,6 +85,9 @@ def make_session(root):
 
 def make_cfg(root, keep_audio=False):
     return Config(
+        # These tests cover the whisper path; the Speech engine has its own
+        # tests in test_pipeline_speech.py.
+        transcription=TranscriptionConfig(engine="azure_openai"),
         azure_openai={
             "endpoint": "https://example.openai.azure.com",
             "api_version": "2024-06-01",

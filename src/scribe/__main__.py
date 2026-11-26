@@ -47,6 +47,12 @@ def build_parser() -> argparse.ArgumentParser:
              "uploading a meeting",
     )
 
+    sub.add_parser(
+        "check-speech",
+        help="verify the Azure Speech endpoint, api-version and API key "
+             "without uploading a meeting",
+    )
+
     sub.add_parser("tray", help="run the system-tray app (hotkey + menu)")
 
     doc = sub.add_parser(
@@ -238,6 +244,17 @@ def main(argv: list[str] | None = None) -> int:
 
         try:
             print(check_connectivity(AzureConfig.from_config(cfg)))
+        except TranscriptionError as exc:
+            log.error("%s", exc)
+            return 1
+        return 0
+
+    if args.command == "check-speech":
+        from .speech_transcriber import check_connectivity as check_speech
+        from .transcriber import TranscriptionError
+
+        try:
+            print(check_speech(cfg))
         except TranscriptionError as exc:
             log.error("%s", exc)
             return 1

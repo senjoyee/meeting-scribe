@@ -180,12 +180,26 @@ def run_checks(check_azure: bool = False) -> list[Check]:
     if check_azure and cfg is not None:
         from .transcriber import AzureConfig, TranscriptionError, check_connectivity
 
-        try:
-            detail = check_connectivity(AzureConfig.from_config(cfg))
-            checks.append(Check("Azure reachable", Level.OK, detail))
-        except TranscriptionError as exc:
-            checks.append(Check("Azure reachable", Level.FAIL, str(exc),
-                                "Fix the endpoint, deployment or key above."))
+        # The whisper probe only matters while whisper is the engine in use
+        # (it retires on 2026-12-15); otherwise probe Azure Speech instead.
+        engine = getattr(getattr(cfg, "transcription", None), "engine", "azure_openai")
+        if engine == "azure_speech":
+            from .speech_transcriber import check_connectivity as check_speech
+
+            try:
+                checks.append(Check("Azure Speech reachable", Level.OK,
+                                    check_speech(cfg)))
+            except TranscriptionError as exc:
+                checks.append(Check(
+                    "Azure Speech reachable", Level.FAIL, str(exc),
+                    "Fix azure_speech.endpoint / api_version or the key above."))
+        else:
+            try:
+                detail = check_connectivity(AzureConfig.from_config(cfg))
+                checks.append(Check("Azure reachable", Level.OK, detail))
+            except TranscriptionError as exc:
+                checks.append(Check("Azure reachable", Level.FAIL, str(exc),
+                                    "Fix the endpoint, deployment or key above."))
     return checks
 
 

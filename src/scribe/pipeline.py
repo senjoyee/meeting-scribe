@@ -14,6 +14,7 @@ status becomes "partial", and the audio is kept so a retry can fill the gaps.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shutil
@@ -22,11 +23,13 @@ from datetime import datetime
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import costlog
+from . import costlog, speech_transcriber
 from .chunker import Segment, build_segments
 from .config import Config
 from .fsutil import replace_with_retry
-from .merger import merge, to_transcript_lines, utterances_from_results
+from .merger import (
+    merge, to_transcript_lines, utterances_from_results, utterances_from_speech,
+)
 from .note_writer import (
     build_note, content_sha256, note_filename, reusable_note, write_note,
 )
@@ -34,6 +37,7 @@ from .orphans import Orphan, _last_write, find_orphans
 from .proclock import LOCK_NAME, SessionBusy, session_lock
 from .session import MANIFEST_NAME, load_manifest
 from .summariser import summarise
+from .windows import plan_windows, write_window
 from .transcriber import (
     AzureConfig,
     has_valid_cache,
@@ -120,20 +124,31 @@ def _process_locked(
         )
 
     pipe = cfg.pipeline or {}
-    az = AzureConfig.from_config(cfg)
+    # Which service transcribes. The whisper path below is unchanged; the
+    # Speech path builds long windows instead of ~8-minute segments.
+    speech = cfg.transcription.engine == "azure_speech"
+    az = None if speech else AzureConfig.from_config(cfg)
+
+    def is_transcribed(seg: Segment) -> bool:
+        if speech:
+            return speech_transcriber.has_valid_cache(seg, cfg)
+        return has_valid_cache(seg, az)
 
     # -- 1. chunk -------------------------------------------------------
     segments_dir = session_dir / "segments"
     all_segments: list[Segment] = []
-    for stream in STREAMS:
-        all_segments += build_segments(
-            session_dir,
-            manifest,
-            stream,
-            segments_dir,
-            max_minutes=float(pipe.get("segment_max_minutes", 10)),
-            max_mb=float(pipe.get("segment_max_mb", 20)),
-        )
+    if speech:
+        all_segments = _build_speech_windows(session_dir, manifest, cfg)
+    else:
+        for stream in STREAMS:
+            all_segments += build_segments(
+                session_dir,
+                manifest,
+                stream,
+                segments_dir,
+                max_minutes=float(pipe.get("segment_max_minutes", 10)),
+                max_mb=float(pipe.get("segment_max_mb", 20)),
+            )
 
     if not all_segments:
         raise PipelineError(f"No audio chunks found in {session_dir}")
@@ -144,17 +159,34 @@ def _process_locked(
              len(all_segments), billable)
 
     # -- 2. transcribe --------------------------------------------------
+    if speech:
+        # Saved with the status write below, so the session records which
+        # engine produced its transcript.
+        manifest["transcription"] = {
+            "engine": cfg.transcription.engine,
+            "diarization": bool(cfg.diarization.enabled),
+        }
     _set_status(session_dir, manifest, "transcribing")
-    results = transcribe_all(
-        all_segments, az, workers=int(pipe.get("parallel_uploads", 4))
-    )
+    workers = int(pipe.get("parallel_uploads", 4))
+    if speech:
+        results = speech_transcriber.transcribe_all_speech(
+            all_segments, cfg, workers
+        )
+    else:
+        results = transcribe_all(all_segments, az, workers=workers)
     if not results:
         raise PipelineError(
             "Nothing was transcribed - every segment was silent or failed."
         )
 
     # -- 3. merge -------------------------------------------------------
-    utterances = merge(utterances_from_results(all_segments, results))
+    if speech:
+        raw_utterances = utterances_from_speech(all_segments, results)
+        utterances = merge(raw_utterances)
+        # Un-merged lines, for the speaker-naming step (Phase 1b).
+        write_utterances(session_dir, raw_utterances)
+    else:
+        utterances = merge(utterances_from_results(all_segments, results))
     if not utterances:
         raise PipelineError("Transcription produced no usable text.")
 
@@ -166,7 +198,7 @@ def _process_locked(
     # an earlier run. Anything else failed and leaves a hole in the transcript.
     to_do = [s for s in all_segments if not s.is_silent]
     failed = [
-        s for s in to_do if s.name not in results and not has_valid_cache(s, az)
+        s for s in to_do if s.name not in results and not is_transcribed(s)
     ]
     log.info("%d/%d segment(s) transcribed, %.1f billable minute(s)",
              len(to_do) - len(failed), len(to_do), billable)
@@ -272,13 +304,61 @@ def _handle_audio_retention(session_dir: Path, out: dict) -> None:
         return
 
     removed = 0
-    for wav in list(session_dir.glob("*.wav")) + list(
-        (session_dir / "segments").glob("*.wav")
-    ):
+    # segments_speech holds the long upload windows (Speech engine); their
+    # .json caches stay, like the segment caches.
+    for wav in (list(session_dir.glob("*.wav"))
+                + list((session_dir / "segments").glob("*.wav"))
+                + list((session_dir / "segments_speech").glob("*.wav"))):
         wav.unlink(missing_ok=True)
         removed += 1
     log.info("keep_audio is false; deleted %d audio file(s). Transcript, "
              "summaries and session.json are kept.", removed)
+
+
+def _build_speech_windows(
+    session_dir: Path, manifest: dict, cfg: Config
+) -> list[Segment]:
+    """Cut each stream into long upload windows under segments_speech/.
+
+    Windows are rewritten every run (streamed, so memory stays flat). That is
+    simple and always matches the manifest; the upload itself is what the
+    cache protects. Overlap is 0 for now (a later phase turns it on).
+    """
+    out_dir = session_dir / "segments_speech"
+    window_s = float(cfg.azure_speech.window_minutes) * 60
+    windows: list[Segment] = []
+    for stream in STREAMS:
+        chunks = (manifest.get("streams", {}).get(stream) or {}).get("chunks")
+        if not chunks:
+            log.info("Stream '%s' has no chunks", stream)
+            continue
+        for plan in plan_windows(chunks, window_s, 0, stream=stream):
+            out = out_dir / f"{stream}_win_{plan.index:04d}.wav"
+            windows.append(write_window(session_dir, plan, out))
+    return windows
+
+
+def write_utterances(session_dir: Path, utterances) -> Path:
+    """Save the un-merged utterances as utterances.json (atomic)."""
+    rows = [
+        {
+            "start": u.start.isoformat(),
+            "end": u.end.isoformat(),
+            "speaker": u.speaker,
+            "text": u.text,
+            "raw_speaker": u.raw_speaker,
+        }
+        for u in utterances
+    ]
+    path = session_dir / "utterances.json"
+    tmp = path.with_suffix(_tmp_suffix(".json"))
+    try:
+        tmp.write_text(json.dumps(rows, indent=2, ensure_ascii=False),
+                       encoding="utf-8")
+        replace_with_retry(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return path
 
 
 def _tmp_suffix(ext: str = "") -> str:

@@ -66,6 +66,16 @@ class Segment:
     # start_abs and duration_s this says exactly which audio is inside, which
     # is what the transcription cache fingerprint is built from.
     sources: list[str] = field(default_factory=list)
+    # Used only for long "windows" (windows.py); ordinary segments leave them
+    # unset and behave as before.
+    # own_start / own_end: the absolute time range this window "owns". When
+    # neighbouring windows overlap, each keeps text only inside its own range.
+    # None means the whole segment.
+    own_start: datetime | None = None
+    own_end: datetime | None = None
+    # (offset_in_window_s, absolute_start) per source chunk, so a position in
+    # the file can be turned back into wall-clock time even across gaps.
+    time_map: list[tuple[float, datetime]] = field(default_factory=list)
 
     @property
     def is_silent(self) -> bool:

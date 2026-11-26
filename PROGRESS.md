@@ -10,9 +10,11 @@ Milestone status against `meeting-scribe-spec.md` §9. Last updated 2026-11-26.
 | v0.4 — Tray app | **Done — tray runs, hotkey registers, orphans detected** |
 | v1.0 — Hardening + packaging | **Done** (pipx install; single-file exe deliberately skipped) |
 | v1.1 — Autostart, `scribe doctor`, private git remote | **Done** |
-| Audit fixes (2026-11-25) | **Done, pushed to GitHub 2026-11-26** — 5 commits, see the last section |
+| Audit fixes (2026-11-25) | **Done, pushed to GitHub 2026-11-26** — 5 commits, see "Audit fixes" |
+| Speaker naming, Phase 1a — Azure AI Speech replaces whisper | **Done — verified on the real call 2026-11-26** (see the last section) |
+| Speaker naming, Phase 1b — diarization + `name-speakers` | Next. Design: `docs/speaker-naming-design.md` |
 
-**Tests:** 307 passing (22 test files). One test,
+**Tests:** 417 passing. One test,
 `test_pipeline.py::test_note_path_and_hash_saved_before_status_done`, failed
 once in four full runs and passes on its own — **was a real bug, now fixed**
 (see "Audit fixes": atomic writes now retry a transient Windows "access denied").
@@ -456,6 +458,13 @@ Listed 2026-07-28: `whisper`, `gpt-4o-mini-transcribe`, `gpt-5.4`,
 The spec's example `chat_deployment: "gpt-4o"` does **not** exist here and
 would have failed on the first summariser call. Now set to `gpt-5.4`.
 
+**Superseded 2026-11-26:** `gpt-5.4` (and the rest of the 5.x list above) has
+since been removed from the resource. Summaries failed with HTTP 404 from some
+time after 2026-09-01 (the last successful cost row). Chat deployments listed
+on 2026-11-26: `gpt-6-luna`, `gpt-6-sol`, `gpt-6-astra`, `gpt-6.1-sol`.
+`chat_deployment` is now **`gpt-6-luna`**. It rejects a custom temperature;
+the summariser's existing retry-with-default handles that.
+
 ### The silence floor was measured, not guessed
 
 Per-10-second RMS across the real call:
@@ -503,6 +512,12 @@ loss would surface only as an unexplained hole in the transcript.
    Python 3.13 (PEP 594). The shim restores it, and `pydub` — already an
    approved dependency — cannot import without it on 3.13+. Constrained to
    `python_version >= "3.13"`.
+7. **Transcription moved from Azure OpenAI `whisper` to Azure AI Speech fast
+   transcription (approved 2026-11-26).** The spec names `whisper`, but Azure
+   retires it on 2026-12-15. Same Azure resource and key, no new package. The
+   old path is still selectable with `transcription.engine: "azure_openai"`
+   until the retirement date. Design and rationale:
+   `docs/speaker-naming-design.md`.
 
 ---
 
@@ -658,3 +673,52 @@ unchanged, otherwise it writes a new "(2)" note and logs why, so Obsidian edits
 are safe. `note_path` and the hash are saved right after the note is written.
 Quitting the tray now takes the same `_stopping` ownership as Stop, collects a
 recording that ended by itself, and does nothing extra if a stop is in flight.
+
+---
+
+## Speaker naming, Phase 1a — Azure AI Speech (2026-11-26)
+
+**Why now:** Azure retires the `whisper` deployment on **2026-12-15**. Phase 1a
+swaps the transcription engine; speaker labels come in Phase 1b. Full design,
+alternatives rejected and prices: `docs/speaker-naming-design.md`.
+
+```
+windows.py             cut each stream into long upload windows (up to 120 min)
+speech_transcriber.py  fast transcription upload, retries, fingerprinted cache
+                       in segments_speech/, check_connectivity
+merger.py              utterances_from_speech (+ optional raw_speaker)
+pipeline.py            engine switch, writes utterances.json, records
+                       manifest["transcription"]
+```
+
+```bash
+python -m scribe check-speech
+```
+
+`scribe doctor --azure` probes Speech when the engine is `azure_speech`.
+
+### Verified on the real 32-minute call — 2026-11-26
+
+Run on a **copy** of session `2026-07-28T094007` (so the original transcript
+and the vault were untouched). One window per stream, both transcribed in ~25
+seconds total (whisper took ~2.5 minutes with 429s).
+
+| | whisper (2026-07-28) | Speech (2026-11-26) |
+|---|---|---|
+| Transcript lines | 173 | 213 |
+| Speaker changes | 126 | 130 |
+| Words | 4,209 | 4,361 |
+| Timestamps monotonic | yes | yes |
+| Billable minutes | 56.4 | 64.3 |
+
+Spot-checked wording at the same minute: near-identical. Billable minutes are
+higher because a whole window is uploaded, silence included (the whisper path
+skipped the silent opening mic segment). At UK South retail that is about
+£0.29 for this call (£0.08 at the promo rate).
+
+The silent 1-second `check-speech` probe returns HTTP 200, so the connectivity
+check needs no loosening. Resume works: the second run reported "2/2 window(s)
+already transcribed" and uploaded nothing.
+
+Summary then ran on `gpt-6-luna` (see "Deployments actually available"): one
+call, 9,500 tokens, all five §7 sections present.
