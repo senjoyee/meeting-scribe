@@ -446,3 +446,105 @@ def test_error_while_stopping_is_ignored(tmp_path, rebuild):
 
     code, *_ = go(d, ["A", "B", "y"], stop=broken)
     assert code == 0 and manifest_of(d)["speaker_names"] == {"S1": "A", "S2": "B"}
+
+
+# -- UI-free helpers shared with the future window -----------------------------
+
+def test_check_nameable_returns_each_refusal_and_none():
+    ok = {"status": "done", "diarization_status": "ok", "speakers": SPEAKERS}
+    assert naming.check_nameable(ok) is None
+    assert naming.check_nameable({**ok, "status": "partial"}) is None
+    assert "still being recorded" in naming.check_nameable(
+        {**ok, "status": "recording"})
+    assert "switched off" in naming.check_nameable(
+        {**ok, "diarization_status": "off"})
+    assert "did not return speaker labels" in naming.check_nameable(
+        {**ok, "diarization_status": "failed"})
+    assert "No remote speakers" in naming.check_nameable({**ok, "speakers": {}})
+    assert "No remote speakers" in naming.check_nameable(
+        {k: v for k, v in ok.items() if k != "speakers"})
+
+
+def test_speaker_rows_order_clip_and_current(tmp_path):
+    d = make_session(tmp_path)
+    m = manifest_of(d)
+    # S10 and S2 added: S2 must sort before S10. S10 lists a clip that is
+    # missing on disk, so its clip must be None.
+    m["speakers"]["S10"] = {"talk_s": 5, "first_heard": None,
+                            "quote": "", "sample": "speakers/S10.wav"}
+    m["speakers"]["S3"] = "not a dict"
+    m["speaker_names"] = {"S1": "Albert"}
+    rows = naming.speaker_rows(d, m)
+    assert [r.label for r in rows] == ["S1", "S2", "S3", "S10"]
+    s1, s2, s3, s10 = rows
+    assert s1.shown == "Speaker 1"
+    assert s1.details == "talked 3 min 12 s, first heard 09:41"
+    assert s1.quote == "Welcome everyone to the meeting."
+    assert s1.clip == d / "speakers" / "S1.wav"
+    assert s1.current == "Albert" and s2.current is None
+    assert s10.clip is None and s10.quote == ""
+    assert s10.details == "talked 5 s, first heard ?"
+    assert s3.clip is None and s3.details == "talked 0 s, first heard ?"
+
+
+def test_stale_hints_have_no_indent():
+    assert naming.stale_hints({}) == []
+    assert naming.stale_hints({"speaker_names_stale": {"S2": "B", "S1": "A"}}) \
+        == ['Speaker 1 was "A"', 'Speaker 2 was "B"']
+
+
+def test_validate_name_ok_and_error():
+    assert naming.validate_name("  Albert ") == ("Albert", None)
+    name, error = naming.validate_name("bad*name")
+    assert name is None and "not allowed" in error
+    name, error = naming.validate_name("Me")
+    assert name is None and "Others" in error
+    assert naming.validate_name("")[1] == "That name is empty."
+
+
+def test_save_names_returns_outcome(tmp_path, rebuild):
+    d = make_session(tmp_path)
+    out = Out()
+    outcome = naming.save_names(d, None, manifest_of(d), {"S1": "Albert"}, out)
+    assert isinstance(outcome, naming.SaveOutcome)
+    assert outcome.code == 0 and outcome.rebuilt is True
+    assert outcome.note_path == Path("note.md")
+    assert outcome.replaced_in_place is True
+
+    # Edited note: saved under a new name.
+    rebuild.state["result"] = RebuildResult(Path("note (2).md"), False)
+    d2 = make_session(tmp_path, "2026-07-29T094000")
+    outcome = naming.save_names(d2, None, manifest_of(d2), {"S1": "A"}, Out())
+    assert outcome.replaced_in_place is False and outcome.rebuilt is True
+
+    # Nothing changed: no rebuild.
+    d3 = make_session(tmp_path, "2026-07-30T094000")
+    outcome = naming.save_names(d3, None, manifest_of(d3), {}, Out())
+    assert outcome.code == 0 and outcome.rebuilt is False
+    assert outcome.note_path is None and outcome.replaced_in_place is None
+
+    # Rebuild failure: exit code 1, names still saved.
+    rebuild.state["error"] = RuntimeError("down")
+    d4 = make_session(tmp_path, "2026-07-31T094000")
+    outcome = naming.save_names(d4, None, manifest_of(d4), {"S1": "A"}, Out())
+    assert outcome.code == 1 and outcome.rebuilt is False
+
+
+def test_save_names_calls_stop_before_deleting_clips(
+        tmp_path, rebuild, monkeypatch):
+    d = make_session(tmp_path)
+    events = []
+    stop = _recording_stop(monkeypatch, events)
+    naming.save_names(d, None, manifest_of(d), {"S1": "A"}, Out(), stop=stop)
+    assert events == ["stop", "delete"]
+
+
+def test_save_names_ignores_an_error_while_stopping(tmp_path, rebuild):
+    d = make_session(tmp_path)
+
+    def broken():
+        raise OSError("nope")
+
+    outcome = naming.save_names(d, None, manifest_of(d), {"S1": "A"}, Out(),
+                                stop=broken)
+    assert outcome.code == 0 and not (d / "speakers").exists()

@@ -12,6 +12,7 @@ tests need no console and no sound card. All messages are plain English.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -83,7 +84,7 @@ def _heard_text(iso: str | None) -> str:
         return "?"
 
 
-def _default_player(path: Path) -> None:
+def play_clip(path: Path) -> None:
     """Play a WAV without blocking. winsound is imported here, not at the top,
     so this module still imports on systems that do not have it."""
     import winsound
@@ -91,7 +92,7 @@ def _default_player(path: Path) -> None:
     winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC)
 
 
-def _default_stop() -> None:
+def stop_playback() -> None:
     """Stop any clip still playing. The player is asynchronous, so the last
     clip may still hold its file open, and Windows refuses to delete a file
     that is in use."""
@@ -100,7 +101,12 @@ def _default_stop() -> None:
     winsound.PlaySound(None, 0)
 
 
-def _why_invalid(raw: str) -> str:
+# Old private names, kept so nothing that still uses them breaks.
+_default_player = play_clip
+_default_stop = stop_playback
+
+
+def why_invalid(raw: str) -> str:
     """Explain in plain English why clean_name refused this text."""
     # Same invisible-character removal as clean_name, so the message matches.
     text = strip_invisible(raw or "").strip()
@@ -114,30 +120,104 @@ def _why_invalid(raw: str) -> str:
             "(* [ ] # ` or a hidden control character).")
 
 
+_why_invalid = why_invalid   # old private name, kept as an alias
+
+
+def validate_name(raw: str) -> tuple[str | None, str | None]:
+    """Check a typed name. Returns (clean name, None) or (None, error message).
+
+    One place for this rule, so the terminal and the window accept and refuse
+    exactly the same names with exactly the same wording.
+    """
+    name = clean_name(raw)
+    if name is None:
+        return None, why_invalid(raw)
+    return name, None
+
+
+# -- UI-free building blocks (shared by the terminal and the window) ----------
+
+@dataclass
+class SpeakerRow:
+    """Everything a screen needs to show one remote speaker."""
+    label: str            # internal label, e.g. "S1"
+    shown: str            # what the user sees, e.g. "Speaker 1"
+    details: str          # "talked 3 min 12 s, first heard 09:41"
+    quote: str            # a short line they said, or ""
+    clip: Path | None     # the voice clip, or None if there is none to play
+    current: str | None   # the name saved earlier, or None
+
+
+def speaker_rows(session_dir: Path, manifest: dict) -> list[SpeakerRow]:
+    """One row per speaker, in label order (S2 before S10)."""
+    speakers = manifest.get("speakers") or {}
+    names = manifest.get("speaker_names") or {}
+    rows: list[SpeakerRow] = []
+    for label in sorted(speakers, key=_label_order):
+        info = speakers[label] if isinstance(speakers[label], dict) else {}
+        # A clip only counts if the manifest lists one AND the file exists.
+        clip = clip_path(session_dir, label) if info.get("sample") else None
+        if clip is not None and not clip.is_file():
+            clip = None
+        rows.append(SpeakerRow(
+            label=label,
+            shown=display_label(label),
+            details=(f"talked {_talk_text(info.get('talk_s', 0))}, "
+                     f"first heard {_heard_text(info.get('first_heard'))}"),
+            quote=str(info["quote"]) if info.get("quote") else "",
+            clip=clip,
+            current=names.get(label),
+        ))
+    return rows
+
+
+def stale_hints(manifest: dict) -> list[str]:
+    """Old names from before the speakers were renumbered, as hint lines.
+
+    No indentation here: each screen decides how to lay the lines out.
+    """
+    stale = manifest.get("speaker_names_stale") or {}
+    return [f"{display_label(label)} was \"{name}\""
+            for label, name in sorted(stale.items())]
+
+
+def check_nameable(manifest: dict) -> str | None:
+    """None if this meeting can be named, otherwise the reason it cannot."""
+    if manifest.get("status") not in ("done", "partial"):
+        return ("This meeting is still being recorded or processed. "
+                "Try again when it has finished.")
+    diar = manifest.get("diarization_status")
+    if diar == "off":
+        return ("Speaker labels were switched off when this meeting was "
+                "processed, so there is nobody to name.")
+    if diar == "failed":
+        return ("Azure did not return speaker labels for this meeting, "
+                "so there is nobody to name.")
+    if not (manifest.get("speakers") or {}):
+        return "No remote speakers were found in this meeting."
+    return None
+
+
 class _Stop(Exception):
     """The user pressed Ctrl+C or the input ended."""
 
 
 # -- the interactive questions ------------------------------------------------
 
-def _ask_one(label: str, info: dict, current: str | None, play: bool,
-             session_dir: Path, ask, out, play_clip) -> str | None:
+def _ask_one(row: SpeakerRow, play: bool, ask, out, play_fn) -> str | None:
     """Ask for one speaker's name. Returns a name, or None for "no name"."""
-    shown = display_label(label)
+    shown = row.shown
+    current = row.current
     out("")
-    out(f"{shown} - talked {_talk_text(info.get('talk_s', 0))}, "
-        f"first heard {_heard_text(info.get('first_heard'))}")
-    quote = info.get("quote")
-    if quote:
-        out(f"  \"{quote}\"")
+    out(f"{shown} - {row.details}")
+    if row.quote:
+        out(f"  \"{row.quote}\"")
 
-    sample = info.get("sample")
-    clip = clip_path(session_dir, label) if sample else None
-    can_play = bool(play and clip is not None and clip.is_file())
+    can_play = bool(play and row.clip is not None)
 
     def replay() -> None:
         if can_play:
-            play_clip(clip)
+            play_fn(row.clip)
 
     replay()
     keep_text = f"keep \"{current or shown}\""
@@ -161,9 +241,9 @@ def _ask_one(label: str, info: dict, current: str | None, play: bool,
                 warned_no_clip = True
                 continue
             return current   # second Enter with nothing to play = keep
-        name = clean_name(answer)
-        if name is None:
-            out(_why_invalid(answer))
+        name, error = validate_name(answer)
+        if error:
+            out(error)
             continue
         return name
 
@@ -176,9 +256,29 @@ def _summary_line(label: str, name: str | None) -> str:
 
 # -- saving and rebuilding ---------------------------------------------------
 
-def _save_and_rebuild(session_dir: Path, cfg: Config, manifest: dict,
-                      names: dict[str, str], out) -> int:
-    """Store the names, delete the clips, then rebuild the note if needed."""
+@dataclass
+class SaveOutcome:
+    """What happened when we saved. `code` is the program's exit code."""
+    code: int
+    note_path: Path | None = None           # the note, if it was rebuilt
+    replaced_in_place: bool | None = None   # False = saved as a new note
+    rebuilt: bool = False                   # did we write a new note at all
+
+
+def save_names(session_dir: Path, cfg: Config, manifest: dict,
+               names: dict[str, str], out,
+               stop: Callable[[], None] | None = None) -> SaveOutcome:
+    """Store the names, delete the clips, then rebuild the note if needed.
+
+    `stop` halts any clip still playing. It is called FIRST, here, so every
+    screen gets "stop the sound before deleting the clip files" for free
+    (Windows refuses to delete a file that is still playing).
+    """
+    if stop is not None:
+        try:
+            stop()
+        except Exception:  # noqa: BLE001 - failing to stop must not block saving
+            pass
     manifest["speaker_names"] = dict(names)
     manifest["speakers_named_at"] = datetime.now().isoformat(timespec="seconds")
     manifest.pop("speaker_names_stale", None)
@@ -192,7 +292,7 @@ def _save_and_rebuild(session_dir: Path, cfg: Config, manifest: dict,
         _set_status(session_dir, manifest, manifest.get("status") or "done")
     except OSError as exc:
         out(f"Could not save the names: {exc}")
-        return EXIT_FAIL
+        return SaveOutcome(EXIT_FAIL)
     delete_clips(session_dir)
     if names:
         out("Names saved. The voice clips have been deleted.")
@@ -202,7 +302,7 @@ def _save_and_rebuild(session_dir: Path, cfg: Config, manifest: dict,
 
     if names_fp(names) == manifest.get("note_speaker_names_fp"):
         out("Names unchanged; the note is already up to date.")
-        return EXIT_OK
+        return SaveOutcome(EXIT_OK)
 
     out("Rebuilding the transcript and note (this writes a new summary, "
         "so it may take a minute)...")
@@ -212,13 +312,20 @@ def _save_and_rebuild(session_dir: Path, cfg: Config, manifest: dict,
         log.warning("Rebuild after naming failed: %s", exc)
         out(f"Names saved, but the note could not be updated: {exc}. "
             f"Run `scribe name-speakers {session_dir}` again to finish.")
-        return EXIT_FAIL
+        return SaveOutcome(EXIT_FAIL)
     if result.replaced_in_place:
         out(f"Note updated: {result.note_path}")
     else:
         out("You had edited the note in Obsidian, so the renamed version was "
             f"saved as a new note: {result.note_path}")
-    return EXIT_OK
+    return SaveOutcome(EXIT_OK, result.note_path, bool(result.replaced_in_place),
+                       True)
+
+
+def _save_and_rebuild(session_dir: Path, cfg: Config, manifest: dict,
+                      names: dict[str, str], out) -> int:
+    """Old entry point: same as save_names, but returns only the exit code."""
+    return save_names(session_dir, cfg, manifest, names, out).code
 
 
 # -- the command -----------------------------------------------------------
@@ -258,32 +365,18 @@ def run(session_dir: Path, cfg: Config, set_items: list[str] | None = None,
 
 def _run_locked(session_dir, cfg, manifest, set_items, play, ask, out,
                 player, stop=None) -> int:
-    status = manifest.get("status")
-    if status not in ("done", "partial"):
-        out("This meeting is still being recorded or processed. "
-            "Try again when it has finished.")
-        return EXIT_FAIL
-    diar = manifest.get("diarization_status")
-    if diar == "off":
-        out("Speaker labels were switched off when this meeting was "
-            "processed, so there is nobody to name.")
-        return EXIT_FAIL
-    if diar == "failed":
-        out("Azure did not return speaker labels for this meeting, "
-            "so there is nobody to name.")
-        return EXIT_FAIL
-    speakers = manifest.get("speakers") or {}
-    if not speakers:
-        out("No remote speakers were found in this meeting.")
+    refusal = check_nameable(manifest)
+    if refusal:
+        out(refusal)
         return EXIT_FAIL
 
     current = dict(manifest.get("speaker_names") or {})
-    stale = manifest.get("speaker_names_stale")
-    if stale:
+    hints = stale_hints(manifest)
+    if hints:
         out("The speakers were renumbered since you last named them, so the "
             "old names were not applied. Old names, as a hint:")
-        for label, name in sorted(stale.items()):
-            out(f"  {display_label(label)} was \"{name}\"")
+        for line in hints:
+            out(f"  {line}")
 
     # --set mode: no questions, no sound, no confirmation.
     if set_items:
@@ -302,28 +395,26 @@ def _run_locked(session_dir, cfg, manifest, set_items, play, ask, out,
         # A broken sound device must never stop the user from naming people.
         nonlocal player_failed
         try:
-            (player or _default_player)(path)
+            (player or play_clip)(path)
         except Exception as exc:  # noqa: BLE001
             if not player_failed:
                 player_failed = True
                 out(f"Could not play the clip ({exc}); you can still type a name.")
 
-
     def stop_playing() -> None:
         # Errors are ignored: failing to stop a sound must never block saving.
         try:
-            (stop or _default_stop)()
+            (stop or stop_playback)()
         except Exception:  # noqa: BLE001
             pass
 
     out(f"Naming the speakers in {session_dir.name}.")
     out("Type a name for each voice, or - to leave it as it is.")
     chosen: dict[str, str | None] = {}
+    saving = False
     try:
-        for label in sorted(speakers, key=_label_order):
-            info = speakers[label] if isinstance(speakers[label], dict) else {}
-            chosen[label] = _ask_one(label, info, current.get(label), play,
-                                     session_dir, ask, out, safe_player)
+        for row in speaker_rows(session_dir, manifest):
+            chosen[row.label] = _ask_one(row, play, ask, out, safe_player)
         out("")
         out("Here is what will be saved:")
         for label, name in chosen.items():
@@ -335,16 +426,20 @@ def _run_locked(session_dir, cfg, manifest, set_items, play, ask, out,
         if answer.strip().lower() in ("n", "no"):
             out("Nothing saved.")
             return EXIT_OK
+        saving = True
     except _Stop:
         out("")
         out("Nothing saved.")
         return EXIT_INTERRUPTED
     finally:
-        # Runs on save, "n" and Ctrl+C, and always before delete_clips.
-        stop_playing()
+        # On "n", Ctrl+C or an error we stop the sound here. On save,
+        # save_names stops it itself, as its very first step.
+        if not saving:
+            stop_playing()
 
     names = {label: name for label, name in chosen.items() if name}
-    return _save_and_rebuild(session_dir, cfg, manifest, names, out)
+    return save_names(session_dir, cfg, manifest, names, out,
+                      stop=stop_playing).code
 
 
 def _label_order(label: str) -> tuple[int, str]:
