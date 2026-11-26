@@ -135,7 +135,7 @@ fields for these three.
   windows, streaming multipart upload, `check-speech` + doctor check, tests.
 - **1b:** diarization on, speaker numbering/folding, `utterances.json`, clips,
   `name-speakers`, summariser prompt change, note frontmatter/info box, tests.
-- **2:** tkinter window + tray menu item.
+- **2:** tkinter window + tray menu item. Built 2026-11-26 (see PROGRESS.md).
 - **3:** overlap linking across windows + 8-hour acceptance test.
 - **4:** voice memory (separate approval).
 

@@ -760,3 +760,15 @@ call. Real accuracy is checked in Step 10.
 - Step 10 (live test, 2026-11-26, scratch copy of the 32-min meeting of 2026-07-28): 2 uploads, 64.3 billable minutes, 5 remote speakers found (none folded into Others), 8-second clips cut, note shows the info callout and `speakers:` frontmatter. `name-speakers` saved 2 names, deleted the clips, and rebuilt the transcript and note with the names.
 - Found in the live test: a byte-order mark from piped PowerShell input got into a name; `clean_name` now strips invisible characters.
 - Open: check Azure Cost Management to see whether diarization is billed as an add-on.
+
+## Speaker naming, Phase 2 — naming window from the tray (built, waiting for manual test)
+
+- Tray item "Name speakers (last meeting)..." starts `python -m scribe --config <loaded config> name-speakers --window` as its own pythonw process (a window crash cannot take the tray or a recording down). With no folder, `--window` opens the newest meeting waiting for names and says how many more wait.
+- Window (`src/scribe/naming_window.py`): one row per remote speaker with Play, name box and error line; Save runs on a worker thread (tkinter is single-threaded) with a progress bar; Open note / Try again afterwards; closing is blocked while the note is rebuilding; it holds the meeting lock while open.
+- CLI and window share the same UI-free code in `naming.py` (`speaker_rows`, `check_nameable`, `validate_name`, `save_names` returning `SaveOutcome`; `save_names` stops playback before deleting clips).
+- A meeting stays on the waiting list until its note really contains the saved names (`needs_rebuild`), so a failed or killed rebuild can be finished later.
+- "Note ready" toast adds "N speakers to name"; the note's info line now points to the tray item first.
+- Typed answers are cleaned of invisible characters (byte-order mark) before the "-" and "n" checks.
+- Decisions (user, 2026-11-26): newest meeting first; hint in the same toast; close blocked during rebuild; lock held while open; clearing a saved name removes it; item always clickable.
+- Commits 08a22ef, 1429e86, 35800b1, f85886d, f6de60b, 593b99f. 624 tests pass.
+- Not yet checked by hand: window opens in front, sharp text on a scaled screen, Play buttons, the tray item (needs a tray restart).
