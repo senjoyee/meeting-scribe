@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
+import sys
 import threading
 from enum import Enum
 from pathlib import Path
@@ -29,6 +30,7 @@ from PIL import Image, ImageDraw
 
 from .config import Config
 from .hotkey import HotkeyError, HotkeyListener
+from .naming import find_unnamed_sessions, unnamed_speaker_count
 from .orphans import find_orphans
 from .paths import log_dir, raw_dir
 from .pipeline import process_session
@@ -94,6 +96,35 @@ def make_icon(state: State) -> Image.Image:
     return image
 
 
+def naming_command(cfg: Config, folder: Path | None = None) -> list[str]:
+    """The command line that opens the "Name speakers" window.
+
+    It runs as a separate program so a crash in the window can never take the
+    tray (and a recording in progress) down with it. pythonw is used when
+    available because it opens no console window.
+    """
+    exe = Path(sys.executable).with_name("pythonw.exe")
+    interpreter = str(exe) if exe.exists() else sys.executable
+    cmd = [interpreter, "-m", "scribe"]
+    source = getattr(cfg, "source_path", None)
+    if source:
+        cmd += ["--config", str(source)]
+    cmd += ["name-speakers", "--window"]
+    if folder is not None:
+        cmd.append(str(folder))
+    return cmd
+
+
+def ready_toast_text(note_name: str, unnamed: int) -> str:
+    """The "Note ready" toast, plus a hint when speakers still need names."""
+    text = f"Note ready:\n{note_name}"
+    if unnamed > 0:
+        noun = "1 speaker" if unnamed == 1 else f"{unnamed} speakers"
+        text += (f"\n{noun} to name: use \"Name speakers\" "
+                 "in the tray menu.")
+    return text
+
+
 class TrayApp:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -122,6 +153,9 @@ class TrayApp:
         # Streams we have already warned about for the CURRENT recording, so
         # the 3-second tick toasts once, not forever. Guarded by self._lock.
         self._warned_streams: set[str] = set()
+        # The naming window runs as its own program; we only keep its handle
+        # so a second click does not open a second window.
+        self._naming_proc: subprocess.Popen | None = None
         self._icon = pystray.Icon(
             "meeting-scribe", make_icon(State.IDLE), _TOOLTIPS[State.IDLE],
             menu=self._build_menu(),
@@ -172,6 +206,8 @@ class TrayApp:
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Process last recording", self._on_process_last),
+            pystray.MenuItem("Name speakers (last meeting)...",
+                             self._on_name_speakers),
             pystray.MenuItem("Open notes folder", self._on_open_notes),
             pystray.MenuItem("Open recordings folder", self._on_open_raw),
             pystray.MenuItem("Open log", self._on_open_log),
@@ -344,6 +380,53 @@ class TrayApp:
             target=self._process, args=(pending[0].path,), daemon=True
         ).start()
 
+    def _on_name_speakers(self, *_args) -> None:
+        """Open the naming window. Runs on pystray's thread: never raise."""
+        try:
+            found = find_unnamed_sessions(raw_dir())
+            if not found:
+                self._notify("No meetings are waiting for speaker names.")
+                return
+            proc = self._naming_proc
+            if proc is not None and proc.poll() is None:
+                self._notify("The naming window is already open.")
+                return
+            # Let the new window come to the front instead of hiding behind.
+            try:
+                import ctypes
+                ctypes.windll.user32.AllowSetForegroundWindow(-1)
+            except Exception:  # noqa: BLE001
+                pass
+            # No folder on purpose: the window picks the newest meeting and
+            # works out how many more are waiting.
+            cmd = naming_command(self.cfg)
+            log.info("Opening the naming window: %s", cmd)
+            try:
+                proc = subprocess.Popen(
+                    cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            except Exception:  # noqa: BLE001
+                log.exception("Could not start the naming window")
+                self._notify("Could not open the naming window - see the log.")
+                return
+            self._naming_proc = proc
+            threading.Thread(target=self._watch_naming, args=(proc,),
+                             daemon=True).start()
+        except Exception:  # noqa: BLE001
+            log.exception("Name speakers menu item failed")
+
+    def _watch_naming(self, proc) -> None:
+        """Wait for the window to close; tell the user if it ended badly."""
+        try:
+            code = proc.wait()
+            if code != 0:
+                log.warning("The naming window exited with code %s", code)
+                self._notify(
+                    "The naming window closed with an error - see the log.")
+        except Exception:  # noqa: BLE001
+            log.exception("Watching the naming window failed")
+
     def _process(self, folder: Path) -> None:
         """Process one session. Safe to run while a recording is in progress,
         and safe to run several at once for back-to-back meetings."""
@@ -370,7 +453,12 @@ class TrayApp:
         else:
             if result.complete:
                 # FR-9: tell the user where the note landed.
-                self._notify(f"Note ready:\n{result.note_path.name}", APP_NAME)
+                try:
+                    unnamed = unnamed_speaker_count(folder)
+                except Exception:  # noqa: BLE001 - a hint must never fail us
+                    unnamed = 0
+                self._notify(
+                    ready_toast_text(result.note_path.name, unnamed), APP_NAME)
             else:
                 self._notify(
                     f"Note written but incomplete ({result.failed_segments} "

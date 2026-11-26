@@ -601,3 +601,27 @@ def test_bom_before_n_at_the_save_prompt_saves_nothing(tmp_path, rebuild):
     code, out, *_ = go(d, ["A", "B", "\ufeffn"])
     assert code == 0 and "Nothing saved." in out.text
     assert manifest_of(d) == before and rebuild.calls == []
+
+
+# -- unnamed_speaker_count -------------------------------------------------------
+
+def test_unnamed_speaker_count(tmp_path):
+    d = make_session(tmp_path)
+    assert naming.unnamed_speaker_count(d) == 2
+    d2 = make_session(tmp_path, "2026-07-29T094000",
+                      speaker_names={"S1": "Albert"})
+    assert naming.unnamed_speaker_count(d2) == 1
+
+
+def test_unnamed_speaker_count_is_zero_when_not_waiting(tmp_path):
+    assert naming.unnamed_speaker_count(tmp_path / "missing") == 0
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    (bad / "session.json").write_text("{not json", encoding="utf-8")
+    assert naming.unnamed_speaker_count(bad) == 0
+    off = make_session(tmp_path, "a", diarization_status="off")
+    assert naming.unnamed_speaker_count(off) == 0
+    done = make_session(tmp_path, "b", speakers_named_at="2026-07-28T11:00:00",
+                        speaker_names={"S1": "A"},
+                        note_speaker_names_fp=names_fp({"S1": "A"}))
+    assert naming.unnamed_speaker_count(done) == 0

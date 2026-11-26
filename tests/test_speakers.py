@@ -253,12 +253,13 @@ def test_callout_branches():
     assert callout_text(smap_of(2), {"S1": "A", "S2": "B"}) is None
     assert callout_text(smap_of(3), {"S1": "A"}) == (
         "Speaker 2 and Speaker 3 are not named yet. "
-        "Run `scribe name-speakers`.")
+        'Use "Name speakers" in the tray menu (or run `scribe name-speakers`).')
     assert callout_text(smap_of(2), {"S1": "A"}) == (
-        "Speaker 2 is not named yet. Run `scribe name-speakers`.")
+        "Speaker 2 is not named yet. "
+        'Use "Name speakers" in the tray menu (or run `scribe name-speakers`).')
     assert callout_text(smap_of(4), {"S1": "A"}) == (
         "Speaker 2, Speaker 3 and Speaker 4 are not named yet. "
-        "Run `scribe name-speakers`.")
+        'Use "Name speakers" in the tray menu (or run `scribe name-speakers`).')
     assert callout_text(smap_of(0, "failed"), {}) == CALLOUT_FAILED
 
 

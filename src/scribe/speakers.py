@@ -27,10 +27,13 @@ STATUS_OFF = "off"
 
 # Wording lives in constants so later steps (CLI, note writer) can reuse it.
 CALLOUT_ONE = ("1 remote voice labelled Speaker 1. "
-               "Run `scribe name-speakers` to name it.")
+               "Use \"Name speakers\" in the tray menu "
+               "(or run `scribe name-speakers`) to name it.")
 CALLOUT_MANY = ("{n} remote voices labelled Speaker 1–{n}. "
-                "Run `scribe name-speakers` to name them.")
-CALLOUT_PARTIAL = "{who} not named yet. Run `scribe name-speakers`."
+                "Use \"Name speakers\" in the tray menu "
+                "(or run `scribe name-speakers`) to name them.")
+CALLOUT_PARTIAL = ("{who} not named yet. Use \"Name speakers\" in the tray "
+                   "menu (or run `scribe name-speakers`).")
 CALLOUT_FAILED = ("Speaker labels were not available for this meeting, "
                   "so remote voices are shown as Others.")
 

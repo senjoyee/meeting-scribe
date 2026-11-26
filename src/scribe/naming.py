@@ -50,6 +50,30 @@ def needs_rebuild(manifest: dict) -> bool:
         != manifest.get("note_speaker_names_fp"))
 
 
+def _is_waiting(manifest: dict) -> bool:
+    """The one rule for "this meeting still needs naming work"."""
+    return bool(manifest.get("diarization_status") == "ok"
+                and manifest.get("speakers")
+                and (not manifest.get("speakers_named_at")
+                     or needs_rebuild(manifest)))
+
+
+def unnamed_speaker_count(folder: Path) -> int:
+    """How many speakers in this meeting still have no saved name.
+
+    0 if the manifest is missing or unreadable, or the meeting is not waiting
+    for names (see _is_waiting). Used for the "N speakers to name" hint.
+    """
+    try:
+        manifest = load_manifest(Path(folder) / MANIFEST_NAME)
+    except (OSError, ValueError):
+        return 0
+    if not _is_waiting(manifest):
+        return 0
+    names = manifest.get("speaker_names") or {}
+    return sum(1 for label in manifest["speakers"] if label not in names)
+
+
 def find_unnamed_sessions(raw_root: Path) -> list[Path]:
     """Sessions that still need naming work, newest first.
 
@@ -71,10 +95,7 @@ def find_unnamed_sessions(raw_root: Path) -> list[Path]:
             if not folder.is_dir() or not manifest_path.is_file():
                 continue
             manifest = load_manifest(manifest_path)
-            if (manifest.get("diarization_status") == "ok"
-                    and manifest.get("speakers")
-                    and (not manifest.get("speakers_named_at")
-                         or needs_rebuild(manifest))):
+            if _is_waiting(manifest):
                 found.append(folder)
         except Exception:  # noqa: BLE001 - a bad folder must not hide the rest
             continue
