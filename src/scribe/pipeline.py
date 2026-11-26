@@ -25,6 +25,7 @@ from pathlib import Path
 
 from . import costlog, speech_transcriber
 from .chunker import Segment, build_segments
+from .clips import delete_clips, pick_clip, sweep_old_clips, write_clip
 from .config import Config
 from .fsutil import replace_with_retry
 from .merger import (
@@ -37,7 +38,7 @@ from .orphans import Orphan, _last_write, find_orphans
 from .proclock import LOCK_NAME, SessionBusy, session_lock
 from .session import MANIFEST_NAME, load_manifest
 from .speakers import (
-    STATUS_OFF, SpeakerMap, apply_names, assign_labels, callout_text,
+    STATUS_OFF, STATUS_OK, SpeakerMap, apply_names, assign_labels, callout_text,
     display_label, label_utterances, map_fp, names_fp,
 )
 from .summariser import summarise
@@ -83,6 +84,17 @@ def process_session(session_dir: Path, cfg: Config) -> ProcessResult:
     manifest_path = session_dir / MANIFEST_NAME
     if not manifest_path.exists():
         raise PipelineError(f"No {MANIFEST_NAME} in {session_dir}")
+
+    # Housekeeping: delete voice clips of speakers who were never named and
+    # are older than 14 days. It looks at session_dir.parent (the folder this
+    # session lives in), NOT the real recordings folder, for two reasons:
+    # processing a scratch copy elsewhere must never touch real recordings,
+    # and tests then stay inside their temp folder. Done before taking the
+    # lock because the sweep skips locked sessions anyway. Never fatal.
+    try:
+        sweep_old_clips(session_dir.parent)
+    except Exception:  # noqa: BLE001 - housekeeping must not block processing
+        log.warning("Voice clip sweep failed; continuing", exc_info=True)
 
     # One job per session at a time. Without this, the tray and a terminal (or
     # a double-clicked Stop) could write the same cache and note files at once.
@@ -236,6 +248,7 @@ def _process_locked(
         # With diarization off this is "off", {}, 0 and the fingerprint of an
         # empty map: the same shape either way keeps later code simple.
         _record_speakers(manifest, smap, prior_fp)
+        _make_speaker_clips(session_dir, manifest, smap, labelled)
 
     # -- 5. summarise ---------------------------------------------------
     _set_status(session_dir, manifest, "summarising")
@@ -316,6 +329,42 @@ def _record_speakers(manifest: dict, smap: SpeakerMap,
     manifest["speakers"] = speakers
     manifest["folded_speakers"] = smap.folded
     manifest["speaker_map_fp"] = fp
+
+
+def _make_speaker_clips(session_dir: Path, manifest: dict, smap: SpeakerMap,
+                        labelled) -> None:
+    """Cut a short voice clip per remote speaker so the user can recognise them.
+
+    Must run while the window WAVs still exist (retention runs later, after
+    the lock is released). It never fails processing: a missing clip just
+    means "no sample" for that speaker.
+    """
+    if smap.status != STATUS_OK or not smap.speakers:
+        # Diarization off or failed: clips from an earlier run would belong
+        # to a speaker map that no longer exists.
+        delete_clips(session_dir)
+        return
+    if manifest.get("speaker_names") and manifest.get("speakers_named_at"):
+        # Already named for this exact map (_drop_stale_names has run, so
+        # surviving names mean the map matched). Clips are deleted once
+        # speakers are named; cutting them again would undo that.
+        return
+    # Old clips may use an older numbering, so start clean.
+    delete_clips(session_dir)
+    info = manifest.get("speakers") or {}
+    for s in smap.speakers:
+        sample = None
+        try:
+            utt = pick_clip(labelled, s.keys)
+            path = write_clip(session_dir, utt, s.label) if utt else None
+            if path is not None:
+                # Relative with forward slashes: the session folder can be
+                # moved or archived, and the manifest is plain JSON.
+                sample = path.relative_to(session_dir).as_posix()
+        except Exception as exc:  # noqa: BLE001 - one speaker must not fail the run
+            log.warning("Could not make a voice clip for %s: %s", s.label, exc)
+        if isinstance(info.get(s.label), dict):
+            info[s.label]["sample"] = sample
 
 
 def _summarise_and_write_note(
@@ -410,6 +459,8 @@ def _handle_audio_retention(session_dir: Path, out: dict) -> None:
         return
 
     removed = 0
+    # Voice clips in speakers/ are deliberately NOT deleted here: they follow
+    # their own rule (removed once named, or swept after 14 days).
     # segments_speech holds the long upload windows (Speech engine); their
     # .json caches stay, like the segment caches.
     for wav in (list(session_dir.glob("*.wav"))

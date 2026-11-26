@@ -112,7 +112,7 @@ def test_two_remote_speakers_get_labels_everywhere(tmp_path, diar_env):
     assert m["speaker_map"]["key_to_label"]
     assert set(m["speakers"]) == {"S1", "S2"}
     s1 = m["speakers"]["S1"]
-    assert s1["talk_s"] == 7.0 and s1["sample"] is None
+    assert s1["talk_s"] == 7.0 and s1["sample"] == "speakers/S1.wav"
     assert s1["quote"] and s1["first_heard"]
     assert m["speaker_map_fp"]
     assert m["transcribed_segments"] == {"failed": 0, "total": 2}
@@ -227,3 +227,164 @@ def test_speaker_number_zero_is_a_real_speaker(tmp_path, diar_env):
     assert "Speaker 1:**" in (session / "transcript.md").read_text(
         encoding="utf-8")
     assert "[!info]" in note_text(result)
+
+
+# -- voice clips (Phase 1b, step 6b) ---------------------------------------
+
+def clip_files(session):
+    folder = session / "speakers"
+    return sorted(f.name for f in folder.glob("*")) if folder.is_dir() else []
+
+
+def test_clips_are_cut_for_each_speaker(tmp_path, diar_env):
+    diar_env["phrases"]["sys"] = two_speakers()
+    session = make_session(tmp_path)
+    process_session(session, diar_cfg(tmp_path))
+
+    assert clip_files(session) == ["S1.wav", "S2.wav"]
+    speakers = manifest_of(session)["speakers"]
+    assert speakers["S1"]["sample"] == "speakers/S1.wav"
+    assert speakers["S2"]["sample"] == "speakers/S2.wav"
+
+
+def test_phrase_too_short_gives_no_sample(tmp_path, diar_env):
+    # Speaker 1 talks 5.2s in total but only in 0.4s bursts: enough to be a
+    # speaker, too short for a clip.
+    diar_env["phrases"]["sys"] = [
+        phrase(f"Okay {i}", 1, i * 380, 400) for i in range(13)]
+    session = make_session(tmp_path)
+    result = process_session(session, diar_cfg(tmp_path))
+
+    m = manifest_of(session)
+    assert m["diarization_status"] == "ok"
+    assert m["speakers"]["S1"]["sample"] is None
+    assert clip_files(session) == []
+    assert result.complete and status_of(session) == "done"
+
+
+def test_clip_failure_for_one_speaker_never_fails_processing(
+        tmp_path, diar_env, monkeypatch):
+    diar_env["phrases"]["sys"] = two_speakers()
+    real = __import__("scribe.pipeline", fromlist=["write_clip"]).write_clip
+
+    def flaky(session_dir, utt, label):
+        if label == "S1":
+            raise RuntimeError("boom")
+        return real(session_dir, utt, label)
+
+    monkeypatch.setattr("scribe.pipeline.write_clip", flaky)
+    session = make_session(tmp_path)
+    result = process_session(session, diar_cfg(tmp_path))
+
+    speakers = manifest_of(session)["speakers"]
+    assert speakers["S1"]["sample"] is None
+    assert speakers["S2"]["sample"] == "speakers/S2.wav"
+    assert result.complete and status_of(session) == "done"
+
+
+def test_already_named_session_gets_no_new_clips(tmp_path, diar_env):
+    diar_env["phrases"]["sys"] = two_speakers()
+    session = make_session(tmp_path)
+    cfg = diar_cfg(tmp_path)
+    process_session(session, cfg)
+
+    # Simulate `name-speakers`: names saved, clips already deleted.
+    m = manifest_of(session)
+    m["speaker_names"] = {"S1": "Albert", "S2": "Beth"}
+    m["speakers_named_at"] = "2026-01-01T00:00:00"
+    (session / "session.json").write_text(json.dumps(m), encoding="utf-8")
+    for f in (session / "speakers").glob("*"):
+        f.unlink()
+    (session / "speakers").rmdir()
+
+    process_session(session, cfg)
+    assert clip_files(session) == []
+
+    # And a clips folder that is there is left exactly as it is.
+    (session / "speakers").mkdir()
+    (session / "speakers" / "keep.wav").write_bytes(b"x")
+    process_session(session, cfg)
+    assert clip_files(session) == ["keep.wav"]
+
+
+def test_rerun_with_different_map_recuts_clips(tmp_path, diar_env):
+    diar_env["phrases"]["sys"] = two_speakers()
+    session = make_session(tmp_path)
+    cfg = diar_cfg(tmp_path)
+    process_session(session, cfg)
+    (session / "speakers" / "S9.wav").write_bytes(b"stale")
+
+    m = manifest_of(session)
+    m["speaker_map_fp"] = "not-the-real-fingerprint"
+    (session / "session.json").write_text(json.dumps(m), encoding="utf-8")
+    process_session(session, cfg)
+
+    assert clip_files(session) == ["S1.wav", "S2.wav"]
+    assert manifest_of(session)["speakers"]["S1"]["sample"] == "speakers/S1.wav"
+
+
+def test_diarization_off_deletes_stale_clips(tmp_path, diar_env):
+    diar_env["phrases"]["sys"] = two_speakers()
+    session = make_session(tmp_path)
+    process_session(session, diar_cfg(tmp_path))
+    assert clip_files(session) == ["S1.wav", "S2.wav"]
+
+    process_session(session, diar_cfg(tmp_path, enabled=False))
+    assert clip_files(session) == []
+    assert manifest_of(session)["speakers"] == {}
+
+
+def test_failed_diarization_deletes_stale_clips(tmp_path, diar_env):
+    diar_env["phrases"]["sys"] = two_speakers()
+    session = make_session(tmp_path)
+    cfg = diar_cfg(tmp_path)
+    process_session(session, cfg)
+    assert clip_files(session) == ["S1.wav", "S2.wav"]
+
+    # Same audio, but now the service returns no speaker numbers.
+    diar_env["phrases"]["sys"] = [
+        phrase("Welcome everyone to the rollout meeting.", None, 0)]
+    for f in (session / "segments_speech").glob("*.json"):
+        f.unlink()
+    process_session(session, cfg)
+    assert manifest_of(session)["diarization_status"] == "failed"
+    assert clip_files(session) == []
+
+
+def test_sweep_runs_on_session_parent_before_the_lock(
+        tmp_path, diar_env, monkeypatch):
+    diar_env["phrases"]["sys"] = two_speakers()
+    session = make_session(tmp_path)
+    seen = []
+
+    def fake_sweep(root, *a, **k):
+        seen.append((root, (session / "processing.lock").exists()))
+        return 0
+
+    monkeypatch.setattr("scribe.pipeline.sweep_old_clips", fake_sweep)
+    process_session(session, diar_cfg(tmp_path))
+    assert seen == [(session.parent, False)]
+
+
+def test_sweep_failure_does_not_break_processing(
+        tmp_path, diar_env, monkeypatch):
+    diar_env["phrases"]["sys"] = two_speakers()
+    session = make_session(tmp_path)
+
+    def broken(*a, **k):
+        raise OSError("disk on fire")
+
+    monkeypatch.setattr("scribe.pipeline.sweep_old_clips", broken)
+    result = process_session(session, diar_cfg(tmp_path))
+    assert result.complete and status_of(session) == "done"
+
+
+def test_retention_leaves_voice_clips_alone(tmp_path, diar_env):
+    diar_env["phrases"]["sys"] = two_speakers()
+    session = make_session(tmp_path)
+    result = process_session(session, diar_cfg(tmp_path, keep_audio=False))
+
+    assert result.complete
+    assert list(session.glob("*.wav")) == []             # raw audio gone
+    assert list((session / "segments_speech").glob("*.wav")) == []
+    assert clip_files(session) == ["S1.wav", "S2.wav"]   # clips stay
