@@ -17,7 +17,7 @@ from scribe.__main__ import build_parser, main
 
 COMMANDS = (
     "record", "devices", "process", "check-azure", "check-speech", "tray",
-    "status",
+    "status", "name-speakers",
     "costs", "init-config",
 )
 
@@ -137,3 +137,95 @@ def test_check_speech_diarization_happy_path_saves_json(
     import json
     assert json.loads(out.read_text(encoding="utf-8")) == {
         "phrases": [{"speaker": 0, "text": "x"}]}
+
+
+# -- name-speakers -----------------------------------------------------------
+
+def test_name_speakers_arguments():
+    args = build_parser().parse_args(["name-speakers"])
+    assert args.folder is None and args.set_items is None
+    assert args.no_play is False
+    args = build_parser().parse_args(
+        ["name-speakers", "somewhere", "--set", "S1=Albert", "--set", "2=Beth",
+         "--no-play"])
+    assert args.folder == "somewhere"
+    assert args.set_items == ["S1=Albert", "2=Beth"]
+    assert args.no_play is True
+
+
+def _waiting_session(raw, name, speakers=2, **extra):
+    import json
+    d = raw / name
+    d.mkdir(parents=True)
+    manifest = {"status": "done", "diarization_status": "ok",
+                "speakers": {f"S{i}": {} for i in range(1, speakers + 1)}}
+    manifest.update(extra)
+    (d / "session.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return d
+
+
+def test_name_speakers_defaults_to_newest_waiting_meeting(
+        tmp_path, monkeypatch, capsys):
+    raw = tmp_path / "raw"
+    _waiting_session(raw, "2026-07-01T100000")
+    newest = _waiting_session(raw, "2026-07-02T100000")
+    _waiting_session(raw, "2026-07-03T100000",
+                     speakers_named_at="2026-07-03T11:00:00")
+    monkeypatch.setattr("scribe.paths.raw_dir", lambda: raw)
+    seen = {}
+
+    def fake_run(folder, cfg, set_items=None, play=True, **kw):
+        seen.update(folder=folder, set_items=set_items, play=play)
+        return 0
+
+    monkeypatch.setattr("scribe.naming.run", fake_run)
+    code = main(["--config", _write_cfg(tmp_path), "name-speakers",
+                 "--set", "S1=Albert", "--no-play"])
+    assert code == 0
+    assert seen == {"folder": newest, "set_items": ["S1=Albert"], "play": False}
+
+
+def test_name_speakers_uses_the_folder_it_is_given(tmp_path, monkeypatch):
+    monkeypatch.setattr("scribe.paths.raw_dir", lambda: tmp_path / "raw")
+    seen = {}
+    monkeypatch.setattr(
+        "scribe.naming.run",
+        lambda folder, cfg, **kw: seen.setdefault("folder", folder) and 7)
+    code = main(["--config", _write_cfg(tmp_path), "name-speakers",
+                 str(tmp_path / "x")])
+    assert seen["folder"] == tmp_path / "x"
+    assert code == 7
+
+
+def test_name_speakers_with_nothing_waiting(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("scribe.paths.raw_dir", lambda: tmp_path / "raw")
+    monkeypatch.setattr(
+        "scribe.naming.run",
+        lambda *a, **k: pytest.fail("should not run with nothing waiting"))
+    code = main(["--config", _write_cfg(tmp_path), "name-speakers"])
+    assert code == 0
+    assert "No meetings are waiting for speaker names." in capsys.readouterr().out
+
+
+def test_status_lists_meetings_waiting_for_names(tmp_path, monkeypatch, capsys):
+    raw = tmp_path / "raw"
+    _waiting_session(raw, "2026-07-02T100000", speakers=3)
+    _waiting_session(raw, "2026-07-01T100000",
+                     speakers_named_at="2026-07-01T11:00:00")
+    monkeypatch.setattr("scribe.paths.raw_dir", lambda: raw)
+    code = main(["--config", _write_cfg(tmp_path), "status"])
+    out = capsys.readouterr().out
+    assert code == 0
+    # Still shows the "nothing unprocessed" line AND the waiting list.
+    assert "No active or unprocessed recordings." in out
+    assert "Waiting for speaker names:" in out
+    assert "2026-07-02T100000 (3 speakers)" in out
+    assert "2026-07-01T100000" not in out
+    assert "Run: python -m scribe name-speakers" in out
+
+
+def test_status_without_waiting_meetings_has_no_waiting_heading(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("scribe.paths.raw_dir", lambda: tmp_path / "raw")
+    assert main(["--config", _write_cfg(tmp_path), "status"]) == 0
+    assert "Waiting for speaker names" not in capsys.readouterr().out

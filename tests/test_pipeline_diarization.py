@@ -388,3 +388,46 @@ def test_retention_leaves_voice_clips_alone(tmp_path, diar_env):
     assert list(session.glob("*.wav")) == []             # raw audio gone
     assert list((session / "segments_speech").glob("*.wav")) == []
     assert clip_files(session) == ["S1.wav", "S2.wav"]   # clips stay
+
+
+def test_save_with_all_labels_kept_gets_no_new_clips(tmp_path, diar_env):
+    """Pressing Save without naming anyone still counts as "named", so a
+    reprocess must not cut the (deleted) voice clips again."""
+    diar_env["phrases"]["sys"] = two_speakers()
+    session = make_session(tmp_path)
+    cfg = diar_cfg(tmp_path)
+    process_session(session, cfg)
+
+    m = manifest_of(session)
+    m["speaker_names"] = {}
+    m["speakers_named_at"] = "2026-01-01T00:00:00"
+    (session / "session.json").write_text(json.dumps(m), encoding="utf-8")
+    for f in (session / "speakers").glob("*"):
+        f.unlink()
+    (session / "speakers").rmdir()
+
+    process_session(session, cfg)
+    assert clip_files(session) == []
+    assert manifest_of(session)["speakers_named_at"] == "2026-01-01T00:00:00"
+
+
+def test_named_stamp_without_names_is_cleared_when_the_map_changes(
+        tmp_path, diar_env):
+    """A Save with every label kept belongs to the OLD numbering. If the map
+    changes, the session must ask again and get fresh clips."""
+    diar_env["phrases"]["sys"] = two_speakers()
+    session = make_session(tmp_path)
+    cfg = diar_cfg(tmp_path)
+    process_session(session, cfg)
+
+    m = manifest_of(session)
+    m["speaker_names"] = {}
+    m["speakers_named_at"] = "2026-01-01T00:00:00"
+    m["speaker_map_fp"] = "not-the-real-fingerprint"
+    (session / "session.json").write_text(json.dumps(m), encoding="utf-8")
+    process_session(session, cfg)
+
+    m = manifest_of(session)
+    assert m["speakers_named_at"] is None
+    assert "speaker_names_stale" not in m
+    assert clip_files(session) == ["S1.wav", "S2.wav"]

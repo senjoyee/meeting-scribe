@@ -93,7 +93,36 @@ def build_parser() -> argparse.ArgumentParser:
         "status", help="show active and unprocessed recordings"
     )
 
+    names = sub.add_parser(
+        "name-speakers",
+        help="give the remote \"Speaker N\" voices real names and rebuild "
+             "the note",
+    )
+    names.add_argument(
+        "folder", nargs="?",
+        help="meeting folder (default: the newest meeting waiting for names)",
+    )
+    names.add_argument(
+        "--set", action="append", metavar="S1=NAME", dest="set_items",
+        help="set a name without any questions, for example --set S1=Albert "
+             "(repeat it for more speakers)",
+    )
+    names.add_argument(
+        "--no-play", action="store_true",
+        help="do not play the voice clips; just ask for names",
+    )
+
     return p
+
+
+def _speaker_count(folder: Path) -> int:
+    """How many remote speakers a session has (for the `status` list)."""
+    from .session import MANIFEST_NAME, load_manifest
+
+    try:
+        return len(load_manifest(folder / MANIFEST_NAME).get("speakers") or {})
+    except (OSError, ValueError):
+        return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -217,6 +246,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "status":
+        from .naming import find_unnamed_sessions
         from .orphans import find_orphans
         from .paths import raw_dir
 
@@ -224,7 +254,6 @@ def main(argv: list[str] | None = None) -> int:
         orphans = find_orphans(raw_dir(), include_locked=True)
         if not orphans:
             print("No active or unprocessed recordings.")
-            return 0
 
         busy = [o for o in orphans if o.processing]
         active = [o for o in orphans if o.looks_active and not o.processing]
@@ -247,7 +276,31 @@ def main(argv: list[str] | None = None) -> int:
             for o in pending:
                 print(f"  {o.label}")
             print("\nRun `python -m scribe process` to finish the most recent.")
+
+        # Finished meetings whose remote voices still say "Speaker N".
+        waiting = find_unnamed_sessions(raw_dir())
+        if waiting:
+            print("\nWaiting for speaker names:")
+            for folder in waiting:
+                print(f"  {folder.name} ({_speaker_count(folder)} speakers)")
+            print("Run: python -m scribe name-speakers")
         return 0
+
+    if args.command == "name-speakers":
+        from . import naming
+        from .paths import raw_dir
+
+        if args.folder:
+            folder = Path(args.folder)
+        else:
+            waiting = naming.find_unnamed_sessions(raw_dir())
+            if not waiting:
+                print("No meetings are waiting for speaker names.")
+                return 0
+            folder = waiting[0]
+            print(f"Using the newest meeting waiting for names: {folder.name}")
+        return naming.run(folder, cfg, set_items=args.set_items,
+                          play=not args.no_play)
 
     if args.command == "check-azure":
         from .transcriber import AzureConfig, TranscriptionError, check_connectivity

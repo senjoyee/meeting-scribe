@@ -296,11 +296,18 @@ def _drop_stale_names(manifest: dict, prior_fp: str | None, fp: str) -> None:
     speakers, so "S1 = Albert" might now land on a different voice. Better to
     ask again than to attach a wrong name.
     """
-    if manifest.get("speaker_names") and prior_fp != fp:
+    if prior_fp == fp:
+        return
+    if manifest.get("speaker_names"):
         manifest["speaker_names_stale"] = manifest.pop("speaker_names")
         manifest["speakers_named_at"] = None
         log.warning("Speaker map changed since names were saved; run "
                     "`scribe name-speakers` again")
+    elif manifest.get("speakers_named_at"):
+        # The user pressed Save but kept every "Speaker N" label, so there are
+        # no names to park. The Save still belongs to the OLD numbering, so
+        # forget it and let `name-speakers` ask again for the new one.
+        manifest["speakers_named_at"] = None
 
 
 def _record_speakers(manifest: dict, smap: SpeakerMap,
@@ -344,10 +351,12 @@ def _make_speaker_clips(session_dir: Path, manifest: dict, smap: SpeakerMap,
         # to a speaker map that no longer exists.
         delete_clips(session_dir)
         return
-    if manifest.get("speaker_names") and manifest.get("speakers_named_at"):
-        # Already named for this exact map (_drop_stale_names has run, so
-        # surviving names mean the map matched). Clips are deleted once
-        # speakers are named; cutting them again would undo that.
+    if manifest.get("speakers_named_at"):
+        # Already named for this exact map (_drop_stale_names has run, so a
+        # surviving "named" stamp means the map matched). This holds even when
+        # the user kept every "Speaker N" label and no names were stored.
+        # Clips are deleted once speakers are named; cutting them again would
+        # undo that.
         return
     # Old clips may use an older numbering, so start clean.
     delete_clips(session_dir)
