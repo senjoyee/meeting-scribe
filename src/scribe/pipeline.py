@@ -36,6 +36,10 @@ from .note_writer import (
 from .orphans import Orphan, _last_write, find_orphans
 from .proclock import LOCK_NAME, SessionBusy, session_lock
 from .session import MANIFEST_NAME, load_manifest
+from .speakers import (
+    STATUS_OFF, SpeakerMap, apply_names, assign_labels, callout_text,
+    display_label, label_utterances, map_fp, names_fp,
+)
 from .summariser import summarise
 from .windows import plan_windows, write_window
 from .transcriber import (
@@ -180,11 +184,27 @@ def _process_locked(
         )
 
     # -- 3. merge -------------------------------------------------------
+    # Speaker labels. The whisper path has none, so it gets an "off" map and
+    # no names, which leaves its output exactly as it always was.
+    smap = SpeakerMap(status=STATUS_OFF)
+    names: dict[str, str] = {}
+    prior_fp = None
     if speech:
         raw_utterances = utterances_from_speech(all_segments, results)
-        utterances = merge(raw_utterances)
-        # Un-merged lines, for the speaker-naming step (Phase 1b).
-        write_utterances(session_dir, raw_utterances)
+        if cfg.diarization.enabled:
+            smap = assign_labels(raw_utterances,
+                                 cfg.diarization.min_speaker_seconds)
+            labelled = label_utterances(raw_utterances, smap)
+        else:
+            labelled = raw_utterances
+        prior_fp = manifest.get("speaker_map_fp")
+        _drop_stale_names(manifest, prior_fp, map_fp(smap))
+        # Un-merged lines, for the speaker-naming step (Phase 1b). They carry
+        # the DEFAULT labels ("Speaker N"), never user names, so renaming
+        # later is just apply_names again, with no audio re-upload.
+        write_utterances(session_dir, labelled)
+        names = manifest.get("speaker_names") or {}
+        utterances = merge(apply_names(labelled, smap, names))
     else:
         utterances = merge(utterances_from_results(all_segments, results))
     if not utterances:
@@ -206,53 +226,24 @@ def _process_locked(
         log.warning("%d segment(s) could not be transcribed; the note will "
                     "be marked incomplete and audio kept.", len(failed))
 
+    # Recorded so a later rebuild (names changed, no audio) can recreate the
+    # "incomplete" warning and the speaker list. Saved by the next status write.
+    manifest["transcribed_segments"] = {
+        "failed": len(failed), "total": len(to_do),
+    }
+    manifest["billable_minutes"] = round(billable, 1)
+    if speech:
+        # With diarization off this is "off", {}, 0 and the fingerprint of an
+        # empty map: the same shape either way keeps later code simple.
+        _record_speakers(manifest, smap, prior_fp)
+
     # -- 5. summarise ---------------------------------------------------
     _set_status(session_dir, manifest, "summarising")
-    summary = summarise(utterances, cfg, session_dir)
-    if summary.blocks:
-        log.info("Summarised via map-reduce over %d block(s)", summary.blocks)
 
-    # -- 6. write the note into the vault --------------------------------
-    out = cfg.output or {}
-    folder = out.get("folder")
-    if not folder or "<" in str(folder):
-        raise PipelineError(
-            f"output.folder is not set in config.yaml (found {folder!r})."
-        )
-
-    started = datetime.fromisoformat(manifest["started"])
-    stopped = (
-        datetime.fromisoformat(manifest["stopped"]) if manifest.get("stopped") else None
+    # -- 5/6. summarise, then write the note into the vault ---------------
+    note_path, summary = _summarise_and_write_note(
+        session_dir, cfg, manifest, utterances, smap, names
     )
-    note = build_note(
-        title=manifest.get("title"),
-        start=started,
-        end=stopped,
-        summary_markdown=summary.markdown,
-        utterances=utterances,
-        include_transcript=bool(out.get("include_transcript", False)),
-        warning=(
-            f"Incomplete: {len(failed)} of {len(to_do)} audio segments could "
-            "not be transcribed. Re-run processing to fill the gaps."
-            if failed else None
-        ),
-    )
-    # On a retry, replace the note from the earlier run rather than leaving a
-    # near-duplicate "(2)" file beside it.
-    # Only if it is still exactly what we wrote: never clobber user edits.
-    previous = reusable_note(
-        Path(folder), manifest.get("note_path"), manifest.get("note_sha256")
-    )
-    note_path = write_note(
-        Path(folder), note_filename(started, manifest.get("title")), note,
-        overwrite=previous,
-    )
-    log.info("Note written: %s", note_path)
-    # Save the path and hash right away, so a crash before the next status
-    # write cannot make a retry create a duplicate note.
-    manifest["note_path"] = str(note_path)
-    manifest["note_sha256"] = content_sha256(note)
-    _set_status(session_dir, manifest, manifest.get("status") or "summarising")
 
     if failed:
         # Not "done": that status hides the session from the retry list, and
@@ -262,6 +253,11 @@ def _process_locked(
         return ProcessResult(note_path, len(failed), len(to_do))
 
     _set_status(session_dir, manifest, "done")
+
+    started = datetime.fromisoformat(manifest["started"])
+    stopped = (
+        datetime.fromisoformat(manifest["stopped"]) if manifest.get("stopped") else None
+    )
 
     # NFR-5: one row per meeting so monthly spend is predictable.
     costlog.record(
@@ -278,6 +274,116 @@ def _process_locked(
     )
 
     return ProcessResult(note_path, 0, len(to_do))
+
+
+def _drop_stale_names(manifest: dict, prior_fp: str | None, fp: str) -> None:
+    """Park saved names that no longer fit the rebuilt speaker map.
+
+    A reprocess (for example with different settings) can renumber the
+    speakers, so "S1 = Albert" might now land on a different voice. Better to
+    ask again than to attach a wrong name.
+    """
+    if manifest.get("speaker_names") and prior_fp != fp:
+        manifest["speaker_names_stale"] = manifest.pop("speaker_names")
+        manifest["speakers_named_at"] = None
+        log.warning("Speaker map changed since names were saved; run "
+                    "`scribe name-speakers` again")
+
+
+def _record_speakers(manifest: dict, smap: SpeakerMap,
+                     prior_fp: str | None) -> None:
+    """Write the speaker map into the manifest (saved by the next status write).
+
+    The full map (including key_to_label) is kept so the note can be rebuilt
+    from utterances.json without re-uploading audio.
+    """
+    fp = map_fp(smap)
+    old = manifest.get("speakers") or {}
+    speakers = {}
+    for s in smap.speakers:
+        # Keep a voice clip made earlier, but only while the map is unchanged.
+        sample = None
+        if prior_fp == fp and isinstance(old.get(s.label), dict):
+            sample = old[s.label].get("sample")
+        speakers[s.label] = {
+            "talk_s": round(s.talk_s, 1),
+            "first_heard": s.first_heard.isoformat(),
+            "quote": s.quote,
+            "sample": sample,
+        }
+    manifest["diarization_status"] = smap.status
+    manifest["speaker_map"] = smap.to_dict()
+    manifest["speakers"] = speakers
+    manifest["folded_speakers"] = smap.folded
+    manifest["speaker_map_fp"] = fp
+
+
+def _summarise_and_write_note(
+    session_dir: Path, cfg: Config, manifest: dict, utterances,
+    smap: SpeakerMap, names: dict[str, str],
+):
+    """Summarise, build the note and write it into the vault.
+
+    Returns (note_path, summary). Everything it needs comes in as parameters
+    or from the manifest, so a note-rebuild path can call it too. The caller
+    holds the session lock.
+    """
+    summary = summarise(utterances, cfg, session_dir)
+    if summary.blocks:
+        log.info("Summarised via map-reduce over %d block(s)", summary.blocks)
+
+    out = cfg.output or {}
+    folder = out.get("folder")
+    if not folder or "<" in str(folder):
+        raise PipelineError(
+            f"output.folder is not set in config.yaml (found {folder!r})."
+        )
+
+    started = datetime.fromisoformat(manifest["started"])
+    stopped = (
+        datetime.fromisoformat(manifest["stopped"]) if manifest.get("stopped") else None
+    )
+    counts = manifest.get("transcribed_segments") or {}
+    n_failed = int(counts.get("failed") or 0)
+    warning = (
+        f"Incomplete: {n_failed} of {counts.get('total', 0)} audio segments "
+        "could not be transcribed. Re-run processing to fill the gaps."
+        if n_failed else None
+    )
+    speakers = None
+    if smap.status == "ok" and smap.speakers:
+        speakers = [names.get(s.label) or display_label(s.label)
+                    for s in smap.speakers]
+    note = build_note(
+        title=manifest.get("title"),
+        start=started,
+        end=stopped,
+        summary_markdown=summary.markdown,
+        utterances=utterances,
+        include_transcript=bool(out.get("include_transcript", False)),
+        warning=warning,
+        info=callout_text(smap, names),
+        speakers=speakers,
+    )
+    # On a retry, replace the note from the earlier run rather than leaving a
+    # near-duplicate "(2)" file beside it.
+    # Only if it is still exactly what we wrote: never clobber user edits.
+    previous = reusable_note(
+        Path(folder), manifest.get("note_path"), manifest.get("note_sha256")
+    )
+    note_path = write_note(
+        Path(folder), note_filename(started, manifest.get("title")), note,
+        overwrite=previous,
+    )
+    log.info("Note written: %s", note_path)
+    # Save the path and hash right away, so a crash before the next status
+    # write cannot make a retry create a duplicate note. The names fingerprint
+    # tells a later run whether the note already shows the current names.
+    manifest["note_path"] = str(note_path)
+    manifest["note_sha256"] = content_sha256(note)
+    manifest["note_speaker_names_fp"] = names_fp(names)
+    _set_status(session_dir, manifest, manifest.get("status") or "summarising")
+    return note_path, summary
 
 
 def _handle_audio_retention(session_dir: Path, out: dict) -> None:
