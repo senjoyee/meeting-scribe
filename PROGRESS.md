@@ -1,6 +1,6 @@
 # Meeting Scribe — progress
 
-Milestone status against `meeting-scribe-spec.md` §9.
+Milestone status against `meeting-scribe-spec.md` §9. Last updated 2026-11-26.
 
 | Milestone | Status |
 |-----------|--------|
@@ -8,7 +8,16 @@ Milestone status against `meeting-scribe-spec.md` §9.
 | v0.2 — Pipeline (chunker → transcribe → merge → Markdown) | **Done — run end to end against the real call** |
 | v0.3 — Summaries + note template | **Done — note written into the vault** |
 | v0.4 — Tray app | **Done — tray runs, hotkey registers, orphans detected** |
-| v1.0 — Hardening + packaging | **Mostly done** — see below |
+| v1.0 — Hardening + packaging | **Done** (pipx install; single-file exe deliberately skipped) |
+| v1.1 — Autostart, `scribe doctor`, private git remote | **Done** |
+| Audit fixes (2026-11-25) | **Done, pushed to GitHub 2026-11-26** — 5 commits, see the last section |
+
+**Tests:** 307 passing (22 test files). One test,
+`test_pipeline.py::test_note_path_and_hash_saved_before_status_done`, failed
+once in four full runs and passes on its own — **flaky, not yet investigated**.
+
+**Still open:** the 8-hour acceptance test (§8, CLAUDE.md ground rule 5) has
+not been run. See "Open decisions" for the rest.
 
 ---
 
@@ -541,25 +550,27 @@ crash or a silent failure:
 
 ## Open decisions
 
-Carried from spec §11, none of which block v0.1:
+Settled (from spec §11):
 
-1. **Entra ID or API key?** (§11.2) Needed before v0.2 transcription.
-2. **Obsidian vault path.** (§11.4) `output.folder` is still a placeholder.
-3. **`api_version`.** Currently `2024-06-01` as a placeholder; pin it to what
-   the Azure resource actually serves before v0.2.
-4. **Split notes once transcripts get long?** (§11.4) Decide during v0.3.
-5. **`keep_audio` default.** Shipped as `false` per §11.3 recommendation.
+1. **Entra ID or API key?** (§11.2) API key (`auth: "api_key"`), read from
+   `.env` / `AZURE_OPENAI_API_KEY`.
+2. **Obsidian vault path.** (§11.4) `C:/GenAI/meeting-notes/Meetings`.
+3. **`api_version`.** `2024-06-01` works against this resource (v0.2 and
+   v0.3 ran on it). Not pinned to anything newer.
 
-Deferred by design:
+Still open:
 
-- **Device-change resilience (NFR-4)** is scaffolded — stream-inactive
-  detection, reopen with backoff, gap markers in the manifest — but the
-  reopen reuses the existing PortAudio instance, so it will *not* pick up a
-  newly-default device after a headset swap. PortAudio caches the device list
-  at init, so that needs a controlled re-init. §9 puts this in v1.0 hardening.
-- **The 8-hour acceptance test (§8)** cannot run until the pipeline exists.
-  Capture-side prerequisites are in place: flat memory, bounded queue, disk
-  guard, keep-awake, per-chunk manifest flush.
+4. **Split notes once transcripts get long?** (§11.4) Not decided.
+   `include_transcript` is `false`, so notes stay short for now.
+5. **`keep_audio` default.** Currently `true` (see the v0.3 section), against
+   the §11.3 recommendation of `false`. Revisit now that partial runs keep
+   their audio anyway.
+6. **8-hour acceptance test (§8).** Not run yet. All prerequisites exist.
+7. **Flaky pipeline test** (see top of file). Needs a look.
+
+Done since first listed:
+
+- **Device-change resilience (NFR-4)** — done in v1.0 (`AudioContext.rebuild()`).
 
 ---
 
