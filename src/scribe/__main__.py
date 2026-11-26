@@ -125,6 +125,17 @@ def _speaker_count(folder: Path) -> int:
         return 0
 
 
+def _names_saved_not_applied(folder: Path) -> bool:
+    """True if names were saved for this session but the note is out of date."""
+    from .naming import needs_rebuild
+    from .session import MANIFEST_NAME, load_manifest
+
+    try:
+        return needs_rebuild(load_manifest(folder / MANIFEST_NAME))
+    except (OSError, ValueError):
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -282,7 +293,9 @@ def main(argv: list[str] | None = None) -> int:
         if waiting:
             print("\nWaiting for speaker names:")
             for folder in waiting:
-                print(f"  {folder.name} ({_speaker_count(folder)} speakers)")
+                note = (" (names saved, note not updated yet)"
+                        if _names_saved_not_applied(folder) else "")
+                print(f"  {folder.name} ({_speaker_count(folder)} speakers){note}")
             print("Run: python -m scribe name-speakers")
         return 0
 

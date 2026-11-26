@@ -37,13 +37,28 @@ EXIT_INTERRUPTED = 130   # the usual exit code for "stopped with Ctrl+C"
 
 # -- finding sessions that still need names ---------------------------------
 
+def needs_rebuild(manifest: dict) -> bool:
+    """True if names were saved but the note does not show them yet.
+
+    Names are saved BEFORE the (slow) note rebuild. If the rebuild fails or
+    the program is killed, the note still says "Speaker N". The note records
+    a fingerprint of the names it was written with, so a mismatch means the
+    note is out of date.
+    """
+    return bool(manifest.get("speakers_named_at")) and (
+        names_fp(manifest.get("speaker_names") or {})
+        != manifest.get("note_speaker_names_fp"))
+
+
 def find_unnamed_sessions(raw_root: Path) -> list[Path]:
-    """Sessions with remote speakers that were never named, newest first.
+    """Sessions that still need naming work, newest first.
 
     A session counts when Azure gave speaker labels (diarization "ok"), at
-    least one speaker was found, and the user has not pressed Save yet. A
-    manifest that cannot be read is skipped without a fuss: this list is only
-    a convenience for `status` and for picking a default folder.
+    least one speaker was found, and EITHER the user has not pressed Save yet
+    OR they did but the note was never rebuilt with the names (see
+    needs_rebuild). A manifest that cannot be read is skipped without a fuss:
+    this list is only a convenience for `status` and for picking a default
+    folder.
     """
     raw_root = Path(raw_root)
     if not raw_root.is_dir():
@@ -58,7 +73,8 @@ def find_unnamed_sessions(raw_root: Path) -> list[Path]:
             manifest = load_manifest(manifest_path)
             if (manifest.get("diarization_status") == "ok"
                     and manifest.get("speakers")
-                    and not manifest.get("speakers_named_at")):
+                    and (not manifest.get("speakers_named_at")
+                         or needs_rebuild(manifest))):
                 found.append(folder)
         except Exception:  # noqa: BLE001 - a bad folder must not hide the rest
             continue
@@ -228,7 +244,9 @@ def _ask_one(row: SpeakerRow, play: bool, ask, out, play_fn) -> str | None:
             answer = ask(prompt)
         except (KeyboardInterrupt, EOFError):
             raise _Stop() from None
-        answer = answer.strip()
+        # Remove invisible characters first: text piped in from PowerShell
+        # starts with a hidden byte-order mark, which would hide a "-".
+        answer = strip_invisible(answer).strip()
         if answer == "-":
             return current
         if answer == "":
@@ -311,7 +329,8 @@ def save_names(session_dir: Path, cfg: Config, manifest: dict,
     except Exception as exc:  # noqa: BLE001 - PipelineError, network, summariser...
         log.warning("Rebuild after naming failed: %s", exc)
         out(f"Names saved, but the note could not be updated: {exc}. "
-            f"Run `scribe name-speakers {session_dir}` again to finish.")
+            f"Run `scribe name-speakers {session_dir}` again to finish, "
+            "or use \"Name speakers\" in the tray menu.")
         return SaveOutcome(EXIT_FAIL)
     if result.replaced_in_place:
         out(f"Note updated: {result.note_path}")
@@ -423,7 +442,7 @@ def _run_locked(session_dir, cfg, manifest, set_items, play, ask, out,
             answer = ask("Save these names? [Y/n] ")
         except (KeyboardInterrupt, EOFError):
             raise _Stop() from None
-        if answer.strip().lower() in ("n", "no"):
+        if strip_invisible(answer).strip().lower() in ("n", "no"):
             out("Nothing saved.")
             return EXIT_OK
         saving = True

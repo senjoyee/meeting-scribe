@@ -153,6 +153,11 @@ def test_name_speakers_arguments():
     assert args.no_play is True
 
 
+def names_fp(names):
+    from scribe.speakers import names_fp as real
+    return real(names)
+
+
 def _waiting_session(raw, name, speakers=2, **extra):
     import json
     d = raw / name
@@ -170,7 +175,8 @@ def test_name_speakers_defaults_to_newest_waiting_meeting(
     _waiting_session(raw, "2026-07-01T100000")
     newest = _waiting_session(raw, "2026-07-02T100000")
     _waiting_session(raw, "2026-07-03T100000",
-                     speakers_named_at="2026-07-03T11:00:00")
+                     speakers_named_at="2026-07-03T11:00:00",
+                     note_speaker_names_fp=names_fp({}))
     monkeypatch.setattr("scribe.paths.raw_dir", lambda: raw)
     seen = {}
 
@@ -211,7 +217,8 @@ def test_status_lists_meetings_waiting_for_names(tmp_path, monkeypatch, capsys):
     raw = tmp_path / "raw"
     _waiting_session(raw, "2026-07-02T100000", speakers=3)
     _waiting_session(raw, "2026-07-01T100000",
-                     speakers_named_at="2026-07-01T11:00:00")
+                     speakers_named_at="2026-07-01T11:00:00",
+                     note_speaker_names_fp=names_fp({}))
     monkeypatch.setattr("scribe.paths.raw_dir", lambda: raw)
     code = main(["--config", _write_cfg(tmp_path), "status"])
     out = capsys.readouterr().out
@@ -229,3 +236,20 @@ def test_status_without_waiting_meetings_has_no_waiting_heading(
     monkeypatch.setattr("scribe.paths.raw_dir", lambda: tmp_path / "raw")
     assert main(["--config", _write_cfg(tmp_path), "status"]) == 0
     assert "Waiting for speaker names" not in capsys.readouterr().out
+
+
+def test_status_labels_meetings_whose_note_was_not_rebuilt(
+        tmp_path, monkeypatch, capsys):
+    raw = tmp_path / "raw"
+    # Names were saved, but the note still shows the fingerprint of "no names".
+    _waiting_session(raw, "2026-07-02T100000",
+                     speakers_named_at="2026-07-02T11:00:00",
+                     speaker_names={"S1": "Albert"},
+                     note_speaker_names_fp=names_fp({}))
+    _waiting_session(raw, "2026-07-01T100000")
+    monkeypatch.setattr("scribe.paths.raw_dir", lambda: raw)
+    assert main(["--config", _write_cfg(tmp_path), "status"]) == 0
+    out = capsys.readouterr().out
+    assert ("2026-07-02T100000 (2 speakers) "
+            "(names saved, note not updated yet)") in out
+    assert "2026-07-01T100000 (2 speakers)\n" in out

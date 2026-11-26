@@ -548,3 +548,56 @@ def test_save_names_ignores_an_error_while_stopping(tmp_path, rebuild):
     outcome = naming.save_names(d, None, manifest_of(d), {"S1": "A"}, Out(),
                                 stop=broken)
     assert outcome.code == 0 and not (d / "speakers").exists()
+
+
+# -- unfinished rebuilds stay listed ---------------------------------------------
+
+def test_named_and_rebuilt_meeting_is_not_listed(tmp_path):
+    make_session(tmp_path, speakers_named_at="2026-07-28T11:00:00",
+                 speaker_names={"S1": "Albert"},
+                 note_speaker_names_fp=names_fp({"S1": "Albert"}))
+    assert naming.find_unnamed_sessions(tmp_path) == []
+
+
+def test_named_but_not_rebuilt_meeting_is_listed(tmp_path):
+    older = make_session(tmp_path, "2026-07-01T100000",
+                         speakers_named_at="2026-07-01T11:00:00",
+                         speaker_names={"S1": "Albert"})   # note fp = no names
+    newer = make_session(tmp_path, "2026-07-02T100000")     # never named
+    assert naming.find_unnamed_sessions(tmp_path) == [newer, older]
+    assert naming.needs_rebuild(manifest_of(older)) is True
+    assert naming.needs_rebuild(manifest_of(newer)) is False
+
+
+def test_rebuild_failure_message_mentions_the_tray_menu(tmp_path, rebuild):
+    rebuild.state["error"] = RuntimeError("down")
+    d = make_session(tmp_path)
+    code, out, *_ = go(d, ["Albert", "-", "y"])
+    assert code == 1 and 'use "Name speakers" in the tray menu.' in out.text
+    # ...and the meeting is still on the waiting list.
+    assert naming.find_unnamed_sessions(tmp_path) == [d]
+
+
+def test_saving_unchanged_names_rebuilds_an_out_of_date_note(tmp_path, rebuild):
+    d = make_session(tmp_path, speakers_named_at="2026-07-28T11:00:00",
+                     speaker_names={"S1": "Albert"})   # note fp = no names
+    code, out, *_ = go(d, ["-", "-", "y"])
+    assert code == 0
+    assert rebuild.calls == [{"S1": "Albert"}]
+
+
+# -- hidden characters in typed answers ------------------------------------------
+
+def test_bom_before_dash_still_keeps_the_current_name(tmp_path, rebuild):
+    d = make_session(tmp_path, speaker_names={"S1": "Beth"})
+    code, *_ = go(d, ["\ufeff-", "-", "y"])
+    assert code == 0
+    assert manifest_of(d)["speaker_names"] == {"S1": "Beth"}
+
+
+def test_bom_before_n_at_the_save_prompt_saves_nothing(tmp_path, rebuild):
+    d = make_session(tmp_path)
+    before = manifest_of(d)
+    code, out, *_ = go(d, ["A", "B", "\ufeffn"])
+    assert code == 0 and "Nothing saved." in out.text
+    assert manifest_of(d) == before and rebuild.calls == []
