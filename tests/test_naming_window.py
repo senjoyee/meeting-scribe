@@ -202,7 +202,7 @@ def test_view_shows_an_error_and_does_not_save_an_invalid_name(tmp_path):
         view = build_view(root, form, waiting_more=2)
         root.update()
         # S1 has a clip, S2 does not.
-        assert str(view.play_buttons["S1"].cget("text")) == "Play"
+        assert "Play" in str(view.play_buttons["S1"].cget("text"))
         assert str(view.play_buttons["S2"].cget("text")) == "No clip"
         assert "disabled" in str(view.play_buttons["S2"].cget("state"))
 

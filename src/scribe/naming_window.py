@@ -20,6 +20,10 @@ separate thread. That thread must never touch a widget, because tkinter
 widgets may only be used from the main (Tk) thread. Instead the worker drops
 messages into a queue, and the window checks the queue every few hundred
 milliseconds by calling `drain()` from the Tk thread.
+
+Look: a Windows 11 style card layout on the ttk "clam" theme, light or dark
+to match Windows. For testing, the environment variable SCRIBE_THEME=dark (or
+light) overrides the Windows setting.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ from __future__ import annotations
 import logging
 import os
 import queue
+import re
 import threading
 from pathlib import Path
 from typing import Callable
@@ -161,9 +166,95 @@ class NamingForm:
 # The window itself (tkinter). Everything below imports tkinter lazily.
 # =============================================================================
 
-RED = "#b00020"          # error text
 BUSY_TEXT = ("Saving names and updating the note (this writes a new summary, "
              "so it may take a minute)...")
+
+# -- colours -------------------------------------------------------------------
+# One small palette per theme. Every colour in the window comes from here, so
+# the look can be changed in one place.
+LIGHT = {
+    "bg": "#f3f3f3",         # window background
+    "surface": "#ffffff",    # cards
+    "footer": "#fafafa",     # bottom bar
+    "border": "#e0e0e0",
+    "text": "#1b1b1b",
+    "muted": "#616161",
+    "accent": "#0f6cbd",
+    "accent_hover": "#115ea3",
+    "accent_press": "#0c3b5e",
+    "on_accent": "#ffffff",
+    "tint": "#e5f1fb",       # soft info banner
+    "tint_border": "#b4d6f2",
+    "disabled_bg": "#ebebeb",
+    "disabled_fg": "#a0a0a0",
+    "btn_bg": "#ffffff",     # secondary buttons
+    "btn_border": "#c4c4c4",
+    "btn_hover": "#f0f0f0",
+    "btn_press": "#e6e6e6",
+    "error": "#b00020",
+    "success": "#107c10",
+}
+DARK = {
+    "bg": "#202020",
+    "surface": "#2b2b2b",
+    "footer": "#1a1a1a",
+    "border": "#3d3d3d",
+    "text": "#f3f3f3",
+    "muted": "#a6a6a6",
+    "accent": "#4cc2ff",
+    "accent_hover": "#6fcdff",
+    "accent_press": "#3aa0d6",
+    "on_accent": "#00111c",
+    "tint": "#1d3346",
+    "tint_border": "#2f5473",
+    "disabled_bg": "#333333",
+    "disabled_fg": "#777777",
+    "btn_bg": "#3a3a3a",
+    "btn_border": "#5c5c5c",
+    "btn_hover": "#454545",
+    "btn_press": "#505050",
+    "error": "#ff8a96",
+    "success": "#6ccb5f",
+}
+RED = LIGHT["error"]     # kept for anything that imports the old name
+
+# Avatar circle colours, one per speaker (repeats after 8). Mid-tone, so white
+# text reads well on all of them.
+AVATAR_COLORS = ("#0f6cbd", "#c239b3", "#107c10", "#c75b00",
+                 "#5c2e91", "#038387", "#b4262e", "#69797e")
+
+
+def system_theme() -> str:
+    """"dark" or "light". Light on any error (not Windows, key missing...).
+
+    SCRIBE_THEME=dark or SCRIBE_THEME=light overrides Windows; it exists so
+    both looks can be checked on one machine.
+    """
+    forced = os.environ.get("SCRIBE_THEME", "").strip().lower()
+    if forced in ("dark", "light"):
+        return forced
+    try:
+        import winreg
+        with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+        ) as key:
+            value, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+        return "light" if value else "dark"
+    except Exception:  # noqa: BLE001 - any problem means "light"
+        return "light"
+
+
+def _dark_title_bar(root) -> None:
+    """Ask Windows 11 for a dark title bar. Cosmetic, so never fatal."""
+    try:
+        import ctypes
+        root.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            hwnd, 20, ctypes.byref(ctypes.c_int(1)), 4)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def show_message(title: str, text: str, error: bool = False) -> None:
@@ -196,101 +287,44 @@ class NamingView:
         self.root = root
         self.form = form
         self.tk = tk
+        self.ttk = ttk
         self._editing = True       # False once a save has started
         self._poll_id = None
         self._last_msg = ""
         self._saved_names: dict[str, str] = {}
-        self._wrap_labels: list = []
+        self._wrap_labels: list = []      # wrap to the window width
+        self._quote_labels: list = []     # wrap to the card width
+
+        self.theme = system_theme()
+        self.pal = DARK if self.theme == "dark" else LIGHT
 
         # Scale sizes with the screen's DPI instead of fixed pixel sizes.
         self.scale = max(1.0, float(root.winfo_fpixels("1i")) / 96.0)
+        width = min(int(780 * self.scale), root.winfo_screenwidth() - 40)
+        height = min(int(840 * self.scale), root.winfo_screenheight() - 120)
+        left = (root.winfo_screenwidth() - width) // 2
+        top = max(10, (root.winfo_screenheight() - height) // 3)
         root.title(f"Name speakers - {form.session_dir.name}")
-        root.geometry(f"{int(760 * self.scale)}x{int(580 * self.scale)}")
-        root.minsize(int(520 * self.scale), int(340 * self.scale))
+        # Open centred, fully on screen (the title bar and taskbar need room).
+        root.geometry(f"{width}x{height}+{left}+{top}")
+        root.minsize(int(560 * self.scale), int(420 * self.scale))
         root.columnconfigure(0, weight=1)
         root.rowconfigure(0, weight=1)
+        root.configure(background=self.pal["bg"])
+        if self.theme == "dark":
+            _dark_title_bar(root)
 
-        base = tkfont.nametofont("TkDefaultFont")
-        self.bold = base.copy()
-        self.bold.configure(weight="bold")
-        self.italic = base.copy()
-        self.italic.configure(slant="italic")
+        self._make_fonts(tkfont)
+        self._make_styles()
 
-        main = ttk.Frame(root, padding=12)
+        main = ttk.Frame(root, style="Page.TFrame")
         main.grid(row=0, column=0, sticky="nsew")
         main.columnconfigure(0, weight=1)
-        main.rowconfigure(10, weight=1)   # the scrolling list takes the space
+        main.rowconfigure(1, weight=1)   # the scrolling list takes the space
 
-        # -- header --
-        r = 0
-        header = ttk.Label(main, text="Type a name for each voice, or leave "
-                           "the box empty to keep \"Speaker N\".")
-        header.grid(row=r, column=0, sticky="w")
-        self._wrap_labels.append(header)
-        r += 1
-        if waiting_more > 0:
-            more = ttk.Label(
-                main, text=(f"{waiting_more} more meeting"
-                            f"{'s are' if waiting_more != 1 else ' is'} "
-                            "also waiting for names."))
-            more.grid(row=r, column=0, sticky="w", pady=(4, 0))
-            r += 1
-        if form.hints:
-            hint = ttk.Label(
-                main, text="The speakers were renumbered since you last named "
-                "them, so the old names were not applied. Old names, as a "
-                "hint: " + "; ".join(form.hints))
-            hint.grid(row=r, column=0, sticky="w", pady=(4, 0))
-            self._wrap_labels.append(hint)
-            r += 1
-
-        # -- scrolling list --
-        holder = ttk.Frame(main)
-        holder.grid(row=10, column=0, sticky="nsew", pady=(10, 6))
-        holder.columnconfigure(0, weight=1)
-        holder.rowconfigure(0, weight=1)
-        self.canvas = tk.Canvas(holder, highlightthickness=0, borderwidth=0)
-        scrollbar = ttk.Scrollbar(holder, orient="vertical",
-                                  command=self.canvas.yview)
-        self.canvas.configure(yscrollcommand=scrollbar.set)
-        self.canvas.grid(row=0, column=0, sticky="nsew")
-        scrollbar.grid(row=0, column=1, sticky="ns")
-        self.inner = ttk.Frame(self.canvas)
-        self.inner.columnconfigure(0, weight=1)
-        self._window_id = self.canvas.create_window(
-            (0, 0), window=self.inner, anchor="nw")
-        self.inner.bind("<Configure>", self._on_inner_configure)
-        self.canvas.bind("<Configure>", self._on_canvas_configure)
-        root.bind_all("<MouseWheel>", self._on_mousewheel)
-
-        self.vars: dict[str, tk.StringVar] = {}
-        self.entries: dict[str, ttk.Entry] = {}
-        self.error_labels: dict[str, ttk.Label] = {}
-        self.play_buttons: dict[str, ttk.Button] = {}
-        self._quote_labels: list = []
-        for i, row in enumerate(form.rows):
-            self._build_row(ttk, i, row)
-
-        # -- bottom: status, progress, buttons --
-        self.status = tk.StringVar(value="")
-        self.status_label = ttk.Label(main, textvariable=self.status)
-        self.status_label.grid(row=11, column=0, sticky="w")
-        self._wrap_labels.append(self.status_label)
-        self.progress = ttk.Progressbar(main, mode="indeterminate")
-        self.progress.grid(row=12, column=0, sticky="ew", pady=(4, 0))
-        self.progress.grid_remove()           # shown only while saving
-
-        buttons = ttk.Frame(main)
-        buttons.grid(row=13, column=0, sticky="e", pady=(10, 0))
-        self.open_btn = ttk.Button(buttons, text="Open note",
-                                   command=self.on_open_note)
-        self.cancel_btn = ttk.Button(buttons, text="Cancel",
-                                     command=self.on_cancel)
-        self.save_btn = ttk.Button(buttons, text="Save", command=self.on_save)
-        self.open_btn.grid(row=0, column=0, padx=(0, 6))
-        self.open_btn.grid_remove()           # shown after a successful save
-        self.cancel_btn.grid(row=0, column=1, padx=(0, 6))
-        self.save_btn.grid(row=0, column=2)
+        self._build_header(main, waiting_more)
+        self._build_list(main)
+        self._build_footer(main)
 
         main.bind("<Configure>", self._on_main_configure)
         root.bind("<Escape>", lambda e: self._escape())
@@ -300,46 +334,344 @@ class NamingView:
 
         self._schedule_poll()
 
+    def _px(self, n: int) -> int:
+        return int(round(n * self.scale))
+
+    # -- fonts and styles ------------------------------------------------------
+
+    def _make_fonts(self, tkfont) -> None:
+        families = set(tkfont.families(self.root))
+
+        def pick(*names: str) -> str:
+            return next((n for n in names if n in families), "Segoe UI")
+
+        body = pick("Segoe UI Variable Display", "Segoe UI")
+        semi = pick("Segoe UI Variable Display Semib", "Segoe UI Semibold")
+        # If no semibold family exists, fall back to the body font in bold.
+        semi_weight = "normal" if semi != body else "bold"
+        for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont",
+                     "TkCaptionFont"):
+            tkfont.nametofont(name).configure(family=body, size=10)
+        self.font_body = tkfont.Font(family=body, size=10)
+        self.font_bold = tkfont.Font(family=semi, size=10, weight=semi_weight)
+        self.font_title = tkfont.Font(family=semi, size=16, weight=semi_weight)
+        self.font_muted = tkfont.Font(family=body, size=9)
+        self.font_quote = tkfont.Font(family=body, size=10, slant="italic")
+        self.font_avatar = tkfont.Font(family=semi, size=12,
+                                       weight=semi_weight)
+
+    def _make_styles(self) -> None:
+        p = self.pal
+        st = self.ttk.Style(self.root)
+        st.theme_use("clam")
+        px = self._px
+        st.configure(".", background=p["bg"], foreground=p["text"],
+                     font=self.font_body, bordercolor=p["border"],
+                     lightcolor=p["bg"], darkcolor=p["bg"],
+                     troughcolor=p["bg"], focuscolor=p["bg"])
+
+        # Frames
+        st.configure("Page.TFrame", background=p["bg"])
+        st.configure("Card.TFrame", background=p["surface"])
+        st.configure("Border.TFrame", background=p["border"])
+        st.configure("Footer.TFrame", background=p["footer"])
+        st.configure("Banner.TFrame", background=p["tint"])
+        st.configure("BannerEdge.TFrame", background=p["tint_border"])
+
+        # Labels
+        st.configure("TLabel", background=p["bg"], foreground=p["text"])
+        st.configure("Title.TLabel", font=self.font_title)
+        st.configure("Muted.TLabel", foreground=p["muted"],
+                     font=self.font_muted)
+        st.configure("CardName.TLabel", background=p["surface"],
+                     font=self.font_bold)
+        st.configure("CardMuted.TLabel", background=p["surface"],
+                     foreground=p["muted"], font=self.font_muted)
+        st.configure("Quote.TLabel", background=p["surface"],
+                     foreground=p["muted"], font=self.font_quote)
+        st.configure("Error.TLabel", background=p["surface"],
+                     foreground=p["error"], font=self.font_muted)
+        st.configure("Banner.TLabel", background=p["tint"],
+                     foreground=p["text"])
+        st.configure("Status.TLabel", background=p["footer"],
+                     foreground=p["muted"])
+
+        # Buttons. clam draws a border from bordercolor/lightcolor/darkcolor,
+        # so each state sets all three to one colour to look flat.
+        def button(name, bg, fg, hover, press, edge, pad, font):
+            st.configure(name, background=bg, foreground=fg, bordercolor=edge,
+                         lightcolor=bg, darkcolor=bg, focuscolor=bg,
+                         font=font, borderwidth=1,
+                         padding=pad, anchor="center")
+            st.map(name,
+                   background=[("disabled", p["disabled_bg"]),
+                               ("pressed", press), ("active", hover)],
+                   foreground=[("disabled", p["disabled_fg"])],
+                   bordercolor=[("disabled", p["disabled_bg"]),
+                                ("focus", p["accent"]),
+                                ("pressed", press), ("active", hover)],
+                   lightcolor=[("disabled", p["disabled_bg"]),
+                               ("pressed", press), ("active", hover)],
+                   darkcolor=[("disabled", p["disabled_bg"]),
+                              ("pressed", press), ("active", hover)])
+
+        big = (px(20), px(8))
+        button("Accent.TButton", p["accent"], p["on_accent"],
+               p["accent_hover"], p["accent_press"], p["accent"], big,
+               self.font_bold)
+        button("Secondary.TButton", p["btn_bg"], p["text"],
+               p["btn_hover"], p["btn_press"], p["btn_border"], big,
+               self.font_body)
+        button("Play.TButton", p["btn_bg"], p["text"],
+               p["btn_hover"], p["btn_press"], p["btn_border"],
+               (px(12), px(5)), self.font_body)
+
+        # Name boxes: a coloured border when focused (accent) or invalid.
+        for name, edge in (("Modern.TEntry", p["border"]),
+                           ("Invalid.TEntry", p["error"])):
+            st.configure(name, fieldbackground=p["surface"],
+                         foreground=p["text"], insertcolor=p["text"],
+                         bordercolor=edge, lightcolor=edge, darkcolor=edge,
+                         selectbackground=p["accent"],
+                         selectforeground=p["on_accent"],
+                         padding=(px(8), px(6)), borderwidth=1)
+            focus = p["error"] if name == "Invalid.TEntry" else p["accent"]
+            st.map(name,
+                   fieldbackground=[("disabled", p["disabled_bg"])],
+                   foreground=[("disabled", p["disabled_fg"])],
+                   bordercolor=[("focus", focus)],
+                   lightcolor=[("focus", focus)],
+                   darkcolor=[("focus", focus)])
+
+        # Slim scrollbar: just a trough and a thumb, no arrows.
+        st.layout("Modern.Vertical.TScrollbar", [
+            ("Vertical.Scrollbar.trough", {"sticky": "ns", "children": [
+                ("Vertical.Scrollbar.thumb",
+                 {"expand": "1", "sticky": "nswe"})]})])
+        st.configure("Modern.Vertical.TScrollbar", background=p["border"],
+                     troughcolor=p["bg"], bordercolor=p["bg"],
+                     lightcolor=p["border"], darkcolor=p["border"],
+                     gripcount=0, width=px(10), relief="flat")
+        st.map("Modern.Vertical.TScrollbar",
+               background=[("pressed", p["muted"]), ("active", p["muted"])],
+               lightcolor=[("pressed", p["muted"]), ("active", p["muted"])],
+               darkcolor=[("pressed", p["muted"]), ("active", p["muted"])])
+
+        st.configure("Accent.Horizontal.TProgressbar",
+                     background=p["accent"], troughcolor=p["border"],
+                     bordercolor=p["footer"], lightcolor=p["accent"],
+                     darkcolor=p["accent"], thickness=px(4))
+
+    # -- the three areas -----------------------------------------------------
+
+    def _build_header(self, main, waiting_more: int) -> None:
+        ttk = self.ttk
+        px = self._px
+        form = self.form
+        header = ttk.Frame(main, style="Page.TFrame",
+                           padding=(px(24), px(20), px(24 + 16), px(4)))
+        header.grid(row=0, column=0, sticky="ew")
+        header.columnconfigure(0, weight=1)
+
+        ttk.Label(header, text="Name speakers", style="Title.TLabel").grid(
+            row=0, column=0, sticky="w")
+        ttk.Label(header, text=self._subtitle(), style="Muted.TLabel").grid(
+            row=1, column=0, sticky="w", pady=(2, 12))
+
+        # A soft info banner: a 1px edge frame around a tinted frame.
+        edge = ttk.Frame(header, style="BannerEdge.TFrame", padding=1)
+        edge.grid(row=2, column=0, sticky="ew")
+        edge.columnconfigure(0, weight=1)
+        banner = ttk.Frame(edge, style="Banner.TFrame",
+                           padding=(px(14), px(10)))
+        banner.grid(row=0, column=0, sticky="ew")
+        banner.columnconfigure(0, weight=1)
+
+        lines = ["Type a name for each voice, or leave the box empty to keep "
+                 "\"Speaker N\"."]
+        if waiting_more > 0:
+            lines.append(f"{waiting_more} more meeting"
+                         f"{'s are' if waiting_more != 1 else ' is'} "
+                         "also waiting for names.")
+        if form.hints:
+            lines.append("The speakers were renumbered since you last named "
+                         "them, so the old names were not applied. Old names, "
+                         "as a hint: " + "; ".join(form.hints))
+        for i, text in enumerate(lines):
+            lab = ttk.Label(banner, text=text, style="Banner.TLabel",
+                            justify="left")
+            lab.grid(row=i, column=0, sticky="w", pady=(0 if i == 0 else 4, 0))
+            self._wrap_labels.append(lab)
+
+    def _subtitle(self) -> str:
+        """Meeting title (or folder name) and start date, for the header."""
+        manifest = self.form.manifest or {}
+        name = manifest.get("title") or self.form.session_dir.name
+        when = ""
+        started = manifest.get("started")
+        if started:
+            try:
+                from datetime import datetime
+                when = datetime.fromisoformat(str(started)).strftime(
+                    "%d %b %Y, %H:%M")
+            except ValueError:
+                when = ""
+        return f"{name}  ·  {when}" if when else str(name)
+
+    def _build_list(self, main) -> None:
+        tk, ttk = self.tk, self.ttk
+        px = self._px
+        holder = ttk.Frame(main, style="Page.TFrame")
+        holder.grid(row=1, column=0, sticky="nsew", pady=(px(10), 0))
+        holder.columnconfigure(0, weight=1)
+        holder.rowconfigure(0, weight=1)
+        self.canvas = tk.Canvas(holder, highlightthickness=0, borderwidth=0,
+                                background=self.pal["bg"])
+        scrollbar = ttk.Scrollbar(holder, orient="vertical",
+                                  style="Modern.Vertical.TScrollbar",
+                                  command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=scrollbar.set)
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        scrollbar.grid(row=0, column=1, sticky="ns", padx=(0, px(4)))
+        self.inner = ttk.Frame(self.canvas, style="Page.TFrame")
+        self.inner.columnconfigure(0, weight=1)
+        self._window_id = self.canvas.create_window(
+            (0, 0), window=self.inner, anchor="nw")
+        self.inner.bind("<Configure>", self._on_inner_configure)
+        self.canvas.bind("<Configure>", self._on_canvas_configure)
+        self.root.bind_all("<MouseWheel>", self._on_mousewheel)
+
+        self.vars: dict[str, tk.StringVar] = {}
+        self.entries: dict[str, ttk.Entry] = {}
+        self.error_labels: dict[str, ttk.Label] = {}
+        self.play_buttons: dict[str, ttk.Button] = {}
+        for i, row in enumerate(self.form.rows):
+            self._build_row(i, row)
+
+    def _build_footer(self, main) -> None:
+        tk, ttk = self.tk, self.ttk
+        px = self._px
+        ttk.Frame(main, style="Border.TFrame", height=1).grid(
+            row=2, column=0, sticky="ew")
+        footer = ttk.Frame(main, style="Footer.TFrame",
+                           padding=(px(24), px(14), px(24 + 16), px(14)))
+        footer.grid(row=3, column=0, sticky="ew")
+        footer.columnconfigure(0, weight=1)
+
+        left = ttk.Frame(footer, style="Footer.TFrame")
+        left.grid(row=0, column=0, sticky="ew", padx=(0, px(16)))
+        left.columnconfigure(0, weight=1)
+        self.status = tk.StringVar(value="")
+        self.status_label = ttk.Label(left, textvariable=self.status,
+                                      style="Status.TLabel", justify="left")
+        self.status_label.grid(row=0, column=0, sticky="w")
+        self.progress = ttk.Progressbar(
+            left, mode="indeterminate",
+            style="Accent.Horizontal.TProgressbar")
+        self.progress.grid(row=1, column=0, sticky="ew", pady=(px(6), 0))
+        self.progress.grid_remove()           # shown only while saving
+
+        self.buttons = ttk.Frame(footer, style="Footer.TFrame")
+        self.buttons.grid(row=0, column=1, sticky="e")
+        self.open_btn = ttk.Button(self.buttons, text="Open note",
+                                   style="Accent.TButton",
+                                   command=self.on_open_note)
+        self.cancel_btn = ttk.Button(self.buttons, text="Cancel",
+                                     style="Secondary.TButton",
+                                     command=self.on_cancel)
+        self.save_btn = ttk.Button(self.buttons, text="Save names",
+                                   style="Accent.TButton",
+                                   command=self.on_save)
+        self.open_btn.grid(row=0, column=0, padx=(0, px(8)))
+        self.open_btn.grid_remove()           # shown after a successful save
+        self.cancel_btn.grid(row=0, column=1, padx=(0, px(8)))
+        self.save_btn.grid(row=0, column=2)
+
     # -- building one speaker row ----------------------------------------------
 
-    def _build_row(self, ttk, index: int, row) -> None:
-        tk = self.tk
-        box = ttk.Frame(self.inner, padding=(2, 8))
-        box.grid(row=index * 2, column=0, sticky="ew")
-        box.columnconfigure(0, weight=1)
-        ttk.Separator(self.inner).grid(row=index * 2 + 1, column=0, sticky="ew")
+    def _build_row(self, index: int, row) -> None:
+        tk, ttk = self.tk, self.ttk
+        px = self._px
+        p = self.pal
+        # Outer 1px frame in the border colour, inner frame in the card colour.
+        edge = ttk.Frame(self.inner, style="Border.TFrame", padding=1)
+        edge.grid(row=index, column=0, sticky="ew", padx=px(24),
+                  pady=(0, px(12)))
+        edge.columnconfigure(0, weight=1)
+        card = ttk.Frame(edge, style="Card.TFrame", padding=px(16))
+        card.grid(row=0, column=0, sticky="ew")
+        card.columnconfigure(1, weight=1)
 
-        ttk.Label(box, text=row.shown, font=self.bold).grid(
-            row=0, column=0, sticky="w")
-        details = ttk.Label(box, text=row.details)
-        details.grid(row=1, column=0, sticky="w")
+        # Avatar: a coloured circle holding the speaker's number.
+        size = px(42)
+        match = re.search(r"\d+", row.shown)
+        number = match.group(0) if match else str(index + 1)
+        avatar = tk.Canvas(card, width=size, height=size, borderwidth=0,
+                           highlightthickness=0, background=p["surface"])
+        avatar.create_oval(1, 1, size - 1, size - 1, width=0,
+                           fill=AVATAR_COLORS[index % len(AVATAR_COLORS)])
+        avatar.create_text(size / 2, size / 2, text=number, fill="#ffffff",
+                           font=self.font_avatar)
+        avatar.grid(row=0, column=0, rowspan=2, sticky="n",
+                    padx=(0, px(12)))
+
+        ttk.Label(card, text=row.shown, style="CardName.TLabel").grid(
+            row=0, column=1, sticky="sw")
+        ttk.Label(card, text=row.details, style="CardMuted.TLabel").grid(
+            row=1, column=1, sticky="nw")
+
+        if row.clip is None:
+            play = ttk.Button(card, text="No clip", state="disabled",
+                              style="Play.TButton")
+        else:
+            play = ttk.Button(card, text="▶  Play", style="Play.TButton",
+                              command=lambda lb=row.label: self.form.play(lb))
+        play.grid(row=0, column=2, rowspan=2, padx=(px(12), 0), sticky="ne")
+        self.play_buttons[row.label] = play
+
         next_row = 2
         if row.quote:
-            quote = ttk.Label(box, text=f"“{row.quote}”",
-                              font=self.italic, justify="left")
-            quote.grid(row=next_row, column=0, sticky="w", pady=(2, 0))
+            qf = ttk.Frame(card, style="Card.TFrame")
+            qf.grid(row=next_row, column=0, columnspan=3, sticky="ew",
+                    pady=(px(12), 0))
+            qf.columnconfigure(1, weight=1)
+            bar = tk.Canvas(qf, width=px(3), height=1, borderwidth=0,
+                            highlightthickness=0, background=p["accent"])
+            bar.grid(row=0, column=0, sticky="ns", padx=(0, px(10)))
+            quote = ttk.Label(qf, text=f"“{row.quote}”",
+                              style="Quote.TLabel", justify="left")
+            quote.grid(row=0, column=1, sticky="w")
             self._quote_labels.append(quote)
             next_row += 1
 
-        if row.clip is None:
-            play = ttk.Button(box, text="No clip", state="disabled")
-        else:
-            play = ttk.Button(box, text="Play",
-                              command=lambda lb=row.label: self.form.play(lb))
-        play.grid(row=0, column=1, rowspan=2, padx=(10, 0), sticky="ne")
-        self.play_buttons[row.label] = play
-
+        ttk.Label(card, text=f"Name (leave empty to keep {row.shown})",
+                  style="CardMuted.TLabel").grid(
+            row=next_row, column=0, columnspan=3, sticky="w",
+            pady=(px(14), px(4)))
         var = tk.StringVar(value=row.current or "")
-        entry = ttk.Entry(box, textvariable=var)
-        entry.grid(row=next_row, column=0, sticky="ew", pady=(6, 0))
+        entry = ttk.Entry(card, textvariable=var, style="Modern.TEntry")
+        entry.grid(row=next_row + 1, column=0, columnspan=3, sticky="ew")
         entry.bind("<Return>", lambda e, i=index: self._next_entry(i))
         self.vars[row.label] = var
         self.entries[row.label] = entry
 
-        error = ttk.Label(box, text="", foreground=RED)
-        error.grid(row=next_row + 1, column=0, sticky="w")
+        error = ttk.Label(card, text="", style="Error.TLabel", justify="left")
+        error.grid(row=next_row + 2, column=0, columnspan=3, sticky="w",
+                   pady=(px(4), 0))
+        error.grid_remove()                  # no blank gap while empty
         self.error_labels[row.label] = error
         self._quote_labels.append(error)
+
+    def _set_error(self, label: str, text: str) -> None:
+        """Show or hide one speaker's error text (hidden = takes no space)."""
+        widget = self.error_labels[label]
+        widget.configure(text=text)
+        if text:
+            widget.grid()
+        else:
+            widget.grid_remove()
+        self.entries[label].configure(
+            style="Invalid.TEntry" if text else "Modern.TEntry")
 
     # -- layout helpers ------------------------------------------------------
 
@@ -348,14 +680,17 @@ class NamingView:
 
     def _on_canvas_configure(self, event) -> None:
         self.canvas.itemconfigure(self._window_id, width=event.width)
-        wrap = max(200, event.width - int(150 * self.scale))
+        # card margins + border + padding + bar/avatar space
+        wrap = max(200, event.width - self._px(48 + 2 + 32 + 20))
         for label in self._quote_labels:
             label.configure(wraplength=wrap)
 
     def _on_main_configure(self, event) -> None:
-        wrap = max(200, event.width - 30)
+        wrap = max(200, event.width - self._px(48 + 28))
         for label in self._wrap_labels:
             label.configure(wraplength=wrap)
+        side = self.buttons.winfo_reqwidth() + self._px(48 + 16)
+        self.status_label.configure(wraplength=max(160, event.width - side))
 
     def _on_mousewheel(self, event) -> None:
         # Only scroll when the list is taller than the visible area.
@@ -399,7 +734,8 @@ class NamingView:
 
     def set_status(self, text: str, error: bool = False) -> None:
         self.status.set(text)
-        self.status_label.configure(foreground=RED if error else "")
+        self.status_label.configure(
+            foreground=self.pal["error" if error else "muted"])
 
     # -- the buttons -----------------------------------------------------------
 
@@ -409,8 +745,8 @@ class NamingView:
             return False
         typed = {label: var.get() for label, var in self.vars.items()}
         names, errors = self.form.validate(typed)
-        for label, label_widget in self.error_labels.items():
-            label_widget.configure(text=errors.get(label, ""))
+        for label in self.error_labels:
+            self._set_error(label, errors.get(label, ""))
         if errors:
             first_bad = next(r.label for r in self.form.rows
                              if r.label in errors)
@@ -518,7 +854,9 @@ class NamingView:
             self.set_status(self._last_msg or "Done.")
             if outcome.note_path:
                 self.open_btn.grid()
+            # "Open note" is now the main button; Save turns into "Close".
             self.save_btn.configure(text="Close", command=self.on_cancel,
+                                    style="Secondary.TButton",
                                     state="normal")
             self.cancel_btn.grid_remove()
         else:
@@ -532,7 +870,7 @@ class NamingView:
         self.set_status(f"{text} Press \"Try again\", or close this window "
                         "and open it again later.", error=True)
         self.save_btn.configure(text="Try again", command=self.on_retry,
-                                state="normal")
+                                style="Accent.TButton", state="normal")
         self.cancel_btn.configure(state="normal")
 
 
